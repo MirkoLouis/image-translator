@@ -73,7 +73,7 @@ class FakeHandler(BaseHTTPRequestHandler):
 def server() -> Iterator[FakeServer]:
     """A running fake server."""
     fake = FakeServer()
-    thread = threading.Thread(target=fake.serve_forever, daemon=True)
+    thread = threading.Thread(target=fake.serve_forever, args=(0.01,), daemon=True)
     thread.start()
     yield fake
     fake.shutdown()
