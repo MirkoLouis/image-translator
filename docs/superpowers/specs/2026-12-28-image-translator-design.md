@@ -104,7 +104,7 @@ Before any UI work, measure 5-10 of the user's own images, covering both types.
 The user judges translation quality; the script reports load time, time per
 stage, and memory. It aborts if no images or models are present.
 
-- Translators: OPUS-MT ja-en (Apache-2.0) and LFM2-350M-ENJP-MT (LFM 1.0
+- Translators: OPUS-MT ja-en (CC BY 4.0) and LFM2-350M-ENJP-MT (LFM 1.0
   license). Terms are checked before either is adopted.
 - Screenshot OCR: RapidOCR's PP-OCRv4 Japanese model against PP-OCRv5.
 - Hardware: CPU against CUDA, if CUDA works in the container.
