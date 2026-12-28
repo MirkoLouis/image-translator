@@ -171,12 +171,49 @@ def test_paste_accepts_image_and_copied_file(window, worker, clipboard, tmp_path
     assert worker.jobs[1][0].shape == (40, 50, 3)
 
 
-def test_paste_prefers_pixels_to_a_copied_file(window, worker, clipboard, tmp_path):
-    """Image data comes first."""
+def give(window: QWidget, clipboard: FakeClipboard, how: str, data: QMimeData) -> None:
+    """Hand content to the window by pasting or dropping it."""
+    if how == "paste":
+        paste(window, clipboard, data)
+    else:
+        drop(window, data)
+
+
+@pytest.mark.parametrize("how", ["paste", "drop"])
+def test_local_file_is_preferred_to_pixels(window, worker, clipboard, dialog, tmp_path, how):
+    """The file is loaded, so that Save knows it and refuses to overwrite it."""
+    source = image_file(tmp_path, shade=80)
+    before = source.read_bytes()
     choose(window)
-    paste(window, clipboard, mime(image=picture(60), paths=[image_file(tmp_path)]))
+    give(window, clipboard, how, mime(image=picture(60), paths=[source]))
+    assert shown_shade(original(window)) == 80
+    assert worker.jobs[0][0].shape == (40, 50, 3)
+    assert len(worker.jobs) == 1
+    worker.complete()
+    dialog.answer = str(source)
+    button(window, "Save").click()
+    assert dialog.calls[-1][0] == str(tmp_path / "page_translated.png")
+    assert source.read_bytes() == before
+    assert "source" in status(window)
+
+
+@pytest.mark.parametrize("how", ["paste", "drop"])
+def test_unreadable_file_uses_pixels_and_stays_protected(
+    window, worker, clipboard, dialog, tmp_path, how
+):
+    """The pixels are shown, and the file they came with is still the source."""
+    source = tmp_path / "page.png"
+    source.write_bytes(b"not an image")
+    choose(window)
+    give(window, clipboard, how, mime(image=picture(60), paths=[source]))
     assert shown_shade(original(window)) == 60
     assert len(worker.jobs) == 1
+    worker.complete()
+    dialog.answer = str(source)
+    button(window, "Save").click()
+    assert dialog.calls[-1][0] == str(tmp_path / "page_translated.png")
+    assert source.read_bytes() == b"not an image"
+    assert "source" in status(window)
 
 
 @pytest.mark.parametrize("content", ["empty", "text", "link", "other file"])
@@ -282,16 +319,21 @@ def test_drag_that_cannot_copy_is_refused(window, tmp_path):
     assert not enter(window, data, Qt.DropAction.MoveAction).isAccepted()
 
 
-def test_drop_web_link_is_not_fetched(window, worker, monkeypatch):
-    """A message is shown and no socket is opened."""
+def forbid_network(monkeypatch) -> None:
+    """Make any use of a socket fail the test."""
 
     def forbidden(*arguments, **keywords):
         """Fail on any network use."""
         raise AssertionError("network used")
 
-    monkeypatch.setattr(socket, "socket", forbidden)
-    monkeypatch.setattr(socket, "create_connection", forbidden)
-    monkeypatch.setattr(socket, "getaddrinfo", forbidden)
+    for name in ("socket", "create_connection", "getaddrinfo"):
+        monkeypatch.setattr(socket, name, forbidden)
+
+
+def test_drop_web_link_is_not_fetched(window, worker, monkeypatch):
+    """A message is shown and no socket is opened."""
+
+    forbid_network(monkeypatch)
     load(window)
     data = mime(links=[WEB_LINK])
     event = enter(window, data)
@@ -311,12 +353,14 @@ def test_web_link_that_only_offers_copy_is_explained_without_a_copy_cursor(windo
     assert status(window) == WEB_MESSAGE
 
 
-def test_drop_with_pixels_and_link_uses_pixels(window, worker):
-    """A browser drag offers both."""
+@pytest.mark.parametrize("how", ["paste", "drop"])
+def test_pixels_with_a_web_link_use_the_pixels(window, worker, clipboard, monkeypatch, how):
+    """A browser offers both; the link is never fetched."""
+    forbid_network(monkeypatch)
     choose(window)
     data = mime(image=picture(60), links=[WEB_LINK])
     assert enter(window, data).dropAction() == Qt.DropAction.CopyAction
-    drop(window, data)
+    give(window, clipboard, how, data)
     assert shown_shade(original(window)) == 60
     assert len(worker.jobs) == 1
 

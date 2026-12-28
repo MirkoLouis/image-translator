@@ -20,7 +20,7 @@ _FILE_TYPES = frozenset({"image/png", "image/jpeg", "image/webp", "image/bmp"})
 
 @dataclass(frozen=True)
 class ImageInput:
-    """The image found in some content: pixels, or else a local file."""
+    """The image found in some content: a local file, pixels, or both."""
 
     pixels: QImage | None = None
     path: Path | None = None
@@ -29,14 +29,16 @@ class ImageInput:
 
 
 def find_input(data: QMimeData) -> ImageInput | None:
-    """The image to load, preferring pixels to files; None if there is none."""
+    """The image to load; None if there is none.
+
+    A local file is preferred to pixels, so that the caller knows which file it must not
+    overwrite. Pixels offered with it are kept in case the file cannot be loaded.
+    """
     pixels = _pixels(data)
-    if pixels is not None:
-        return ImageInput(pixels=pixels)
     paths = _image_files(data)
-    if not paths:
+    if pixels is None and not paths:
         return None
-    return ImageInput(path=paths[0], file_count=len(paths))
+    return ImageInput(pixels, paths[0] if paths else None, len(paths))
 
 
 def can_use(data: QMimeData) -> bool:

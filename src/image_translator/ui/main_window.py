@@ -410,7 +410,7 @@ class MainWindow(QMainWindow):
         self.load_path(path)
 
     def _paste(self) -> None:
-        """Load the image on the clipboard: its pixels, or else a copied image file."""
+        """Load the image on the clipboard: a copied image file, or else its pixels."""
         found = find_input(QApplication.clipboard().mimeData())
         if found is None:
             _logger.info("Paste: no image.")
@@ -420,14 +420,15 @@ class MainWindow(QMainWindow):
 
     def _use_input(self, found: ImageInput, how: str) -> None:
         """Load pasted or dropped content, logging sizes and results but never file names."""
+        note = SEVERAL_MESSAGE if found.file_count > 1 else ""
         if found.path is not None:
-            note = SEVERAL_MESSAGE if found.file_count > 1 else ""
-            if not self.load_path(found.path, note):
-                _logger.info("%s: the file was not loaded.", how)
+            if self.load_path(found.path, note):
+                height, width = self._image.shape[:2]
+                _logger.info("%s: loaded %dx%d pixels from a file.", how, width, height)
                 return
-            height, width = self._image.shape[:2]
-            _logger.info("%s: loaded %dx%d pixels from a file.", how, width, height)
-            return
+            _logger.info("%s: the file was not loaded.", how)
+            if found.pixels is None:
+                return
         with _busy():
             try:
                 image = pixels_to_array(found.pixels)
@@ -436,7 +437,8 @@ class MainWindow(QMainWindow):
                 self._set_status(str(error))
                 return
         _logger.info("%s: loaded %dx%d pixels.", how, image.shape[1], image.shape[0])
-        self.load_array(image, None)
+        # A file that could not be read is still the source, which Save must not overwrite.
+        self.load_array(image, found.path, note)
 
     def _answer_drag(self, event: QDragMoveEvent) -> None:
         """Offer a copy for images; a link is taken only so that its drop can be explained."""
