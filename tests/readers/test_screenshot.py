@@ -112,6 +112,15 @@ def test_providers_select_cuda(engines, providers, use_cuda):
     assert engines[0].params["EngineConfig.onnxruntime.use_cuda"] is use_cuda
 
 
+def test_session_providers_lists_detector_and_recognizer(engines):
+    """Both of RapidOCR's sessions are reported."""
+    reader = ScreenshotReader(_FakeStore())
+    for name, provider in (("text_det", "a"), ("text_rec", "b")):
+        session = SimpleNamespace(get_providers=lambda provider=provider: [provider])
+        setattr(engines[0], name, SimpleNamespace(session=SimpleNamespace(session=session)))
+    assert reader.session_providers() == [["a"], ["b"]]
+
+
 def test_engine_receives_bgr_once_loaded(engines):
     """The RGB image is reversed for RapidOCR and the engine is reused."""
     reader = ScreenshotReader(_FakeStore())

@@ -33,6 +33,10 @@ class _FakeSession:
         self.rows = rows
         self.feeds = None
 
+    def get_providers(self):
+        """The providers asked for."""
+        return self.providers
+
     def run(self, output_names, feeds):
         """Return the fixed rows as one batch of model outputs."""
         self.feeds = feeds
@@ -132,3 +136,9 @@ def _covers(box: Box, column: Box, slack: int = 8) -> bool:
         and box.right >= column.right - slack
         and box.bottom >= column.bottom - slack
     )
+
+
+def test_session_providers_reports_the_session(sessions):
+    """The one session's active providers are listed."""
+    detector = BubbleDetector(_FakeStore(), providers=["CPUExecutionProvider"])
+    assert detector.session_providers() == [["CPUExecutionProvider"]]

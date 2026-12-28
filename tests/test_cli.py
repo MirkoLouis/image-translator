@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from image_translator import cli
+from image_translator import cli, gpu
 from image_translator.blocks import Box, TextBlock
 from image_translator.model_store import ModelError
 from image_translator.options import Device, ReaderModel, TranslatorModel
@@ -30,6 +30,10 @@ class _Reader:
             raise self.error
         box = Box(30, 40, 500, 80)
         return [TextBlock(box, box, SECRET_SOURCE, 0.9)]
+
+    def session_providers(self):
+        """Claim a session that runs on the GPU."""
+        return [gpu.CUDA_PROVIDERS]
 
 
 class _Translator:
@@ -84,8 +88,11 @@ def test_cli_writes_png_at_original_size(qapp, tmp_path, source, capsys):
     assert sorted(path.name for path in tmp_path.iterdir()) == ["input.png", "output.png"]
 
 
-def test_cli_passes_the_choices_on_and_logs_when_verbose(qapp, tmp_path, source, capsys):
+def test_cli_passes_the_choices_on_and_logs_when_verbose(
+    qapp, tmp_path, source, capsys, monkeypatch
+):
     """Reader, translator and device reach the pipeline; the log goes to stderr."""
+    monkeypatch.setattr(gpu, "prepare_gpu", lambda: None)
     loads = []
     arguments = ["--type", "manga", "--reader", "manga-small", "--translator", "lfm2"]
     arguments += ["--device", "gpu", "--verbose", source, tmp_path / "out.png"]
@@ -97,6 +104,16 @@ def test_cli_passes_the_choices_on_and_logs_when_verbose(qapp, tmp_path, source,
     assert "Block 1: font " in captured.err
     for secret in (SECRET_SOURCE, SECRET_ENGLISH):
         assert secret not in captured.err and secret not in captured.out
+
+
+def test_cli_says_why_the_gpu_was_not_used(qapp, tmp_path, source, capsys, monkeypatch):
+    """The note is shown without --verbose, and the image is still translated."""
+    monkeypatch.setattr(gpu, "prepare_gpu", lambda: "the NVIDIA driver was not found")
+    arguments = ["--type", "screenshot", "--device", "gpu", source, tmp_path / "out.png"]
+    assert _run(arguments) == 0
+    captured = capsys.readouterr()
+    assert captured.err == "GPU not used: the NVIDIA driver was not found.\n"
+    assert "1 translated" in captured.out
 
 
 def test_cli_uses_the_default_reader_of_the_type(qapp, tmp_path, source):

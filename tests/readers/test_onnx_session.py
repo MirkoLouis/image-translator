@@ -8,14 +8,15 @@ from image_translator.readers import onnx_session
 
 
 @pytest.mark.parametrize(
-    ("providers", "expected"),
+    ("providers", "expected", "severity"),
     [
-        (None, ["CPUExecutionProvider"]),
-        (["CUDAExecutionProvider", "CPUExecutionProvider"],) * 2,
+        (None, ["CPUExecutionProvider"], 3),
+        # CUDA failures are explained by the app, so only fatal messages are left.
+        (["CUDAExecutionProvider", "CPUExecutionProvider"],) * 2 + (4,),
     ],
 )
-def test_session_settings(monkeypatch, providers, expected):
-    """Sessions run six threads, log errors only and default to the CPU."""
+def test_session_settings(monkeypatch, providers, expected, severity):
+    """Sessions run six threads, log little and default to the CPU."""
     monkeypatch.setattr(
         onnx_session.onnxruntime,
         "InferenceSession",
@@ -23,5 +24,5 @@ def test_session_settings(monkeypatch, providers, expected):
     )
     path, options, used = onnx_session.create_session(Path("/models/a.onnx"), providers)
     assert path == "/models/a.onnx"
-    assert (options.intra_op_num_threads, options.log_severity_level) == (6, 3)
+    assert (options.intra_op_num_threads, options.log_severity_level) == (6, severity)
     assert used == expected

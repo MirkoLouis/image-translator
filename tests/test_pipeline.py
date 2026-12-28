@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from image_translator import gpu
 from image_translator.blocks import BlockStatus, Box, ImageType, TextBlock
 from image_translator.image_loading import load_image_file
 from image_translator.model_store import ModelError, ModelStore
@@ -31,6 +32,12 @@ FIXTURES = Path(__file__).parent / "fixtures"
 SECRET_SOURCE = "秘密の文章"
 SECRET_ENGLISH = "classified sentence"
 SCREENSHOT = PipelineOptions(ImageType.SCREENSHOT, ReaderModel.V4)
+
+
+@pytest.fixture(autouse=True)
+def working_gpu(monkeypatch):
+    """Pretend that CUDA is ready, so that no test depends on the machine."""
+    monkeypatch.setattr(gpu, "prepare_gpu", lambda: None)
 
 
 def block(text: str = "こんにちは", confidence: float = 0.9, top: int = 10) -> TextBlock:
@@ -58,6 +65,10 @@ class FakeReader:
         if isinstance(self.blocks, Exception):
             raise self.blocks
         return list(self.blocks)
+
+    def session_providers(self):
+        """Claim a session that runs on the GPU."""
+        return [gpu.CUDA_PROVIDERS]
 
 
 class FakeTranslator:
@@ -368,14 +379,6 @@ def test_cancellation_is_logged(caplog):
         Fakes().pipeline.run(image(), SCREENSHOT, lambda: True)
     assert any(message.startswith("Run cancelled") for message in caplog.messages)
     assert not any("failed" in message for message in caplog.messages)
-
-
-def test_default_gpu_reader_is_not_available_yet(tmp_path):
-    """Until GPU support lands the choice gives a clear error."""
-    pipeline = create_default_pipeline(ModelStore(tmp_path, allow_download=False))
-    options = PipelineOptions(ImageType.SCREENSHOT, ReaderModel.V4, device=Device.GPU)
-    with pytest.raises(ModelError, match="The GPU option is not available yet."):
-        pipeline.run(image(), options)
 
 
 @pytest.mark.models

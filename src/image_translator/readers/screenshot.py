@@ -66,6 +66,12 @@ class ScreenshotReader:
         self._engine._load_det_model()
         self._engine._load_rec_model()
 
+    def session_providers(self) -> list[list[str]]:
+        """The active providers of the detector's and the recognizer's sessions."""
+        # RapidOCR 3.10.1 has no public way to reach its sessions.
+        parts = (self._engine.text_det, self._engine.text_rec)
+        return [part.session.session.get_providers() for part in parts]
+
     def read(self, image: np.ndarray) -> list[TextBlock]:
         """Return the paragraphs of text in an RGB image."""
         padded = _pad_thin(image)

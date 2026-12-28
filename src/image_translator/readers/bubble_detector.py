@@ -43,6 +43,10 @@ class BubbleDetector:
         self._normalize = size == "small"
         self._session = create_session(store.ensure(_MODELS[size]), providers)
 
+    def session_providers(self) -> list[list[str]]:
+        """The active providers of the model's session."""
+        return [self._session.get_providers()]
+
     def detect(self, image: np.ndarray) -> list[Detection]:
         """Return the regions found in an RGB image, boxes in its own pixels."""
         height, width = image.shape[:2]

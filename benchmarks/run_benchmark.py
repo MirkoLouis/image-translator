@@ -29,6 +29,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from image_translator import model_catalog
 from image_translator.blocks import Box, ImageType
+from image_translator.gpu import CUDA_PROVIDERS, prepare_gpu, runs_on_gpu
 from image_translator.image_loading import ImageLoadError, load_image_file
 from image_translator.model_store import DOWNLOAD_COMMAND, ModelError, ModelStore
 from image_translator.options import FAST_DETECTION_SIDE
@@ -79,7 +80,6 @@ TIMED_RUNS = 3
 MEMORY_SAMPLE_SECONDS = 0.02
 STDERR_TAIL_LINES = 15
 GPU_EXIT_CODE = 3
-CUDA_PROVIDERS = ["CUDAExecutionProvider", "CPUExecutionProvider"]
 MATCH_OVERLAP_RATIO = 0.5
 COLORS = {
     "v4": (220, 0, 0),
@@ -150,19 +150,10 @@ def build_translator(name: str, store: ModelStore, device: str):
     return Lfm2Translator(store)
 
 
-def sessions_of(reader) -> list:
-    """Every ONNX Runtime session a reader runs on; neither library exposes them."""
-    if isinstance(reader, ScreenshotReader):
-        engine = reader._engine
-        return [engine.text_det.session.session, engine.text_rec.session.session]
-    return [reader._detector._session, reader._ocr._encoder, reader._ocr._decoder]
-
-
-def require_gpu(sessions: list) -> None:
+def require_gpu(session_providers: list[list[str]]) -> None:
     """Fail unless every session still lists CUDA; ONNX Runtime falls back silently."""
-    for session in sessions:
-        providers = session.get_providers()
-        if "CUDAExecutionProvider" not in providers:
+    for providers in session_providers:
+        if not runs_on_gpu([providers]):
             raise GpuUnavailable(f"a session is running on {providers}")
 
 
@@ -191,20 +182,25 @@ def _block_data(block) -> dict:
 
 def _run_reader(name: str, device: str, images: dict[str, str]) -> dict:
     """Load a reader, warm it up and time it on every image of its type."""
-    providers = CUDA_PROVIDERS if device == "cuda" else None
+    providers = None
+    if device == "cuda":
+        problem = prepare_gpu()
+        if problem:
+            raise GpuUnavailable(problem)
+        providers = CUDA_PROVIDERS
     store = ModelStore(allow_download=False)
     load_seconds, reader = _timed(build_reader, name, store, providers)
     arrays = {key: load_image_file(Path(path)) for key, path in images.items()}
     reader.read(next(iter(arrays.values())))
     if device == "cuda":
-        require_gpu(sessions_of(reader))
+        require_gpu(reader.session_providers())
     outputs = {}
     for key, array in arrays.items():
         seconds, blocks = _measure(reader.read, array)
         outputs[key] = {"seconds": seconds, "blocks": [_block_data(block) for block in blocks]}
     # A session can also drop to the CPU while running.
     if device == "cuda":
-        require_gpu(sessions_of(reader))
+        require_gpu(reader.session_providers())
     return {"load_seconds": load_seconds, "images": outputs}
 
 
@@ -212,6 +208,9 @@ def _load_translator(name: str, device: str, warm_up: list[str]) -> tuple[float,
     """Load and warm up a translator; for OPUS on CUDA, prove that the GPU is in use."""
     store = ModelStore(allow_download=False)
     wants_gpu = name == "opus" and device == "cuda"
+    if wants_gpu:
+        # Loads the driver for CTranslate2; whether it runs on it is checked below.
+        prepare_gpu()
     try:
         load_seconds, translator = _timed(build_translator, name, store, device)
         translator.translate(warm_up)

@@ -3,7 +3,6 @@
 import shutil
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -33,6 +32,7 @@ from image_translator.blocks import Box, TextBlock
 BROKEN = {broken!r}
 CRASHING = {crashing!r}
 PROVIDERS = {providers!r}
+GPU_PROBLEM = {gpu_problem!r}
 OPUS_DEVICE = {opus_device!r}
 
 
@@ -44,6 +44,9 @@ class FakeReader:
         box = Box(10, 10, 100, 40)
         text = {secret!r} + ("" if self.name in ("v4", "large") else self.name)
         return [TextBlock(box, box, text + "<b>x|y</b>", 0.5)]
+
+    def session_providers(self):
+        return [PROVIDERS]
 
 
 class FakeTranslator:
@@ -68,7 +71,7 @@ def build(fake):
 
 run_benchmark.build_reader = build(FakeReader)
 run_benchmark.build_translator = build(FakeTranslator)
-run_benchmark.sessions_of = lambda reader: [SimpleNamespace(get_providers=lambda: PROVIDERS)]
+run_benchmark.prepare_gpu = lambda: GPU_PROBLEM
 sys.exit(run_benchmark.main(sys.argv[1:]))
 """
 
@@ -97,6 +100,7 @@ def _run(
     crashing=(),
     providers=("CPUExecutionProvider",),
     opus_device="cuda",
+    gpu_problem=None,
 ):
     """Run the benchmark with a fake worker; return the exit code and the report."""
     script = tmp_path / "fake_worker.py"
@@ -107,6 +111,7 @@ def _run(
             crashing=tuple(crashing),
             providers=list(providers),
             opus_device=opus_device,
+            gpu_problem=gpu_problem,
             secret=SECRET,
         ),
         encoding="utf-8",
@@ -352,10 +357,25 @@ def test_cuda_lists_lfm2_as_cpu_only(tmp_path, folders, models_present):
     assert "on the CPU" not in report
 
 
+def test_cuda_reports_why_the_gpu_could_not_be_prepared(tmp_path, folders, models_present):
+    """The readers fail with the preparation's reason, whatever their sessions claim."""
+    _, report = _run(
+        tmp_path,
+        folders,
+        "--full",
+        "--device",
+        "cuda",
+        providers=["CUDAExecutionProvider"],
+        gpu_problem="the NVIDIA driver was not found",
+    )
+    assert _status(report, "v4") == "failed: GPU not available"
+    assert "GpuUnavailable: the NVIDIA driver was not found" in report
+
+
 def test_one_cpu_session_is_enough_to_fail_the_gpu_check():
     """Every session has to be on the GPU."""
-    gpu = SimpleNamespace(get_providers=lambda: ["CUDAExecutionProvider", "CPUExecutionProvider"])
-    cpu = SimpleNamespace(get_providers=lambda: ["CPUExecutionProvider"])
+    gpu = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+    cpu = ["CPUExecutionProvider"]
     run_benchmark.require_gpu([gpu, gpu])
     with pytest.raises(run_benchmark.GpuUnavailable):
         run_benchmark.require_gpu([gpu, cpu])
@@ -363,12 +383,10 @@ def test_one_cpu_session_is_enough_to_fail_the_gpu_check():
 
 @pytest.mark.parametrize(("name", "count"), [("v4", 2), ("v4-fast", 2), ("large", 3)])
 @pytest.mark.models
-def test_sessions_of_finds_every_session(name, count):
+def test_session_providers_finds_every_session(name, count):
     """The GPU check reaches the sessions inside the real readers."""
     reader = run_benchmark.build_reader(name, ModelStore(allow_download=False), None)
-    sessions = run_benchmark.sessions_of(reader)
-    assert len(sessions) == count
-    assert all(session.get_providers() == ["CPUExecutionProvider"] for session in sessions)
+    assert reader.session_providers() == [["CPUExecutionProvider"]] * count
 
 
 def test_fast_candidate_is_the_v4_reader_with_a_limited_detector(monkeypatch):

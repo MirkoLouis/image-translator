@@ -13,3 +13,7 @@ class Reader(Protocol):
     def read(self, image: np.ndarray) -> list[TextBlock]:
         """Return the text blocks found in the image."""
         ...
+
+    def session_providers(self) -> list[list[str]]:
+        """The active execution providers of every model session the reader runs on."""
+        ...

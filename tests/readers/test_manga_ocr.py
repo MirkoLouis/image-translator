@@ -161,3 +161,11 @@ def test_batched_reading_matches_single_reading():
         ((alone_text, alone_confidence),) = recognizer.recognize([crop])
         assert text == alone_text
         assert confidence == pytest.approx(alone_confidence, abs=1e-3)
+
+
+def test_session_providers_reports_encoder_and_decoder(monkeypatch, tmp_path):
+    """Both sessions are listed, encoder first."""
+    recognizer, fakes = _recognizer(monkeypatch, tmp_path, {})
+    for name, session in fakes.items():
+        session.get_providers = lambda name=name: [name]
+    assert recognizer.session_providers() == [["encoder"], ["decoder"]]

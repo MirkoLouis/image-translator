@@ -135,6 +135,8 @@ def _translate(
     except OSError as error:
         print(f"Could not write {output} ({error.strerror or error}).", file=sys.stderr)
         return 1
+    if result.device_note:
+        print(result.device_note, file=sys.stderr)
     print(
         f"Blocks: {len(result.blocks)} found, {result.translated_count} translated, "
         f"{result.skipped_count} skipped, in {result.elapsed_seconds:.2f} s. Saved {output}"

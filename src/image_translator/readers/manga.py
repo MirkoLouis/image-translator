@@ -28,6 +28,10 @@ class MangaReader:
         self._detector = BubbleDetector(store, detector_size, providers)
         self._ocr = MangaOcr(store, providers)
 
+    def session_providers(self) -> list[list[str]]:
+        """The active providers of the detector's and the recognizer's sessions."""
+        return [*self._detector.session_providers(), *self._ocr.session_providers()]
+
     def read(self, image: np.ndarray) -> list[TextBlock]:
         """Return the page's text blocks, top to bottom then right to left."""
         pairs = pair_text_with_bubbles(self._detector.detect(image))

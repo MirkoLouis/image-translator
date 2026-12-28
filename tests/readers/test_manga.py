@@ -113,6 +113,10 @@ class _FakeDetector:
         """Keep the settings."""
         self.settings = (size, providers)
 
+    def session_providers(self):
+        """One session."""
+        return [["detector"]]
+
     def detect(self, image):
         """Return the fixed detections."""
         return self.detections
@@ -124,6 +128,10 @@ class _FakeOcr:
     def __init__(self, store, providers):
         """Keep the providers."""
         self.providers = providers
+
+    def session_providers(self):
+        """Two sessions."""
+        return [["encoder"], ["decoder"]]
 
     def recognize(self, crops):
         """Return one reading per crop."""
@@ -139,6 +147,12 @@ def fake_models(monkeypatch):
     """Replace both models."""
     monkeypatch.setattr(manga, "BubbleDetector", _FakeDetector)
     monkeypatch.setattr(manga, "MangaOcr", _FakeOcr)
+
+
+def test_session_providers_covers_both_models(fake_models):
+    """The detector's session and the recognizer's two are listed."""
+    reader = MangaReader(None)
+    assert reader.session_providers() == [["detector"], ["encoder"], ["decoder"]]
 
 
 def test_reader_crops_drops_empty_and_orders_blocks(fake_models, monkeypatch):

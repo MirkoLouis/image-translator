@@ -29,6 +29,10 @@ class MangaOcr:
         self._decoder = create_session(store.ensure(model_catalog.MANGA_DECODER), providers)
         self._tokens = _load_tokens(store.ensure(model_catalog.MANGA_VOCAB))
 
+    def session_providers(self) -> list[list[str]]:
+        """The active providers of the encoder's and the decoder's sessions."""
+        return [self._encoder.get_providers(), self._decoder.get_providers()]
+
     def recognize(self, crops: list[np.ndarray]) -> list[tuple[str, float]]:
         """Return the text and confidence of each non-empty RGB crop."""
         results = []
