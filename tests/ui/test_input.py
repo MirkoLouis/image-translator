@@ -10,9 +10,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 from PIL import Image
-from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
+from PySide6.QtCore import QByteArray, QMetaType, QMimeData, QPoint, QPointF, Qt, QUrl
 from PySide6.QtGui import QColor, QDragEnterEvent, QDragMoveEvent, QDropEvent, QImage
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QPushButton, QWidget
+from test_image_loading import encode, png_header_only
 from test_main_window import (
     FakeWorker,
     block,
@@ -636,3 +637,132 @@ def test_type_change_after_a_drop_still_processes(qtbot, window, worker, tmp_pat
     choose(window, ImageType.MANGA)
     wait_for_jobs(qtbot, worker, 2)
     assert worker.jobs[1][0] is worker.jobs[0][0]
+
+
+QT_IMAGE = "application/x-qt-image"
+
+
+class OfferedData(QMimeData):
+    """What another program offers, as Qt's platform plugins hand it over: bytes by type.
+
+    Like those, it also claims a Qt image for any image type, and decodes the bytes into
+    one by their content when asked for it.
+    """
+
+    def __init__(self, offers: dict[str, bytes]) -> None:
+        """Offer these types."""
+        super().__init__()
+        self._offers = offers
+
+    def formats(self) -> list[str]:
+        """The offered types, and Qt's own for any image."""
+        offered = [*super().formats(), *self._offers]
+        if QT_IMAGE not in offered and any(kind.startswith("image/") for kind in offered):
+            offered.append(QT_IMAGE)
+        return offered
+
+    def hasFormat(self, kind: str) -> bool:
+        """Whether a type is offered."""
+        return kind in self.formats()
+
+    def retrieveData(self, kind: str, preferred: QMetaType):
+        """The bytes of a type, turned into an image where Qt would do that."""
+        content = self._offers.get(kind)
+        if kind == QT_IMAGE:
+            content = content or next(
+                (data for name, data in self._offers.items() if name.startswith("image/")), None
+            )
+            if content is not None and preferred.id() == QMetaType.Type.QImage.value:
+                return QImage.fromData(content)
+        if content is None:
+            return super().retrieveData(kind, preferred)
+        return QByteArray(content)
+
+
+def svg_showing(path: Path) -> bytes:
+    """An SVG whose only content is a picture read from a local file."""
+    return (
+        '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"'
+        f' width="50" height="40"><image xlink:href="{path}" width="50" height="40"/></svg>'
+    ).encode()
+
+
+@pytest.mark.parametrize("kind", ["image/svg+xml", "image/svg", QT_IMAGE])
+@pytest.mark.parametrize("how", ["paste", "drop"])
+def test_svg_is_not_decoded_and_reads_no_file(window, worker, clipboard, tmp_path, how, kind):
+    """An SVG can name local files, so it is never rendered."""
+    private = image_file(tmp_path, "private.png", 200)
+    load(window)
+    give(window, clipboard, how, OfferedData({kind: svg_showing(private)}))
+    assert shown_shade(original(window)) == 100
+    assert len(worker.jobs) == 1
+
+
+@pytest.mark.parametrize("kind", ["image/svg+xml", "image/tiff", QT_IMAGE])
+def test_drag_of_an_unaccepted_type_is_refused(window, kind):
+    """The cursor follows the same rule as the drop."""
+    choose(window)
+    assert not enter(window, OfferedData({kind: b"bytes"})).isAccepted()
+
+
+def test_tiff_only_is_no_image(window, worker, clipboard):
+    """A type the app does not decode counts as nothing to paste."""
+    choose(window)
+    paste(window, clipboard, OfferedData({"image/tiff": encode(Image.new("RGB", (4, 4)), "TIFF")}))
+    assert status(window) == NO_IMAGE
+    assert worker.jobs == []
+
+
+@pytest.mark.parametrize("image_format", ["PNG", "JPEG", "WEBP", "BMP"])
+def test_offered_bytes_are_loaded(window, worker, clipboard, image_format):
+    """The four decoded types are accepted from the clipboard and from a drag."""
+    choose(window)
+    content = encode(Image.new("RGB", (8, 6), (90, 90, 90)), image_format)
+    data = OfferedData({f"image/{image_format.lower()}": content})
+    assert enter(window, data).isAccepted()
+    paste(window, clipboard, data)
+    assert worker.jobs[0][0].shape == (6, 8, 3)
+
+
+def test_offered_bytes_are_rotated_and_flattened_like_files(window, worker, clipboard):
+    """EXIF rotation and transparency are handled by the file decoder."""
+    choose(window)
+    turned = Image.new("RGB", (8, 4))
+    exif = turned.getexif()
+    exif[0x0112] = 6
+    paste(window, clipboard, OfferedData({"image/jpeg": encode(turned, "JPEG", exif=exif)}))
+    assert worker.jobs[0][0].shape == (8, 4, 3)
+    clear = Image.new("RGBA", (8, 4), (0, 0, 0, 0))
+    paste(window, clipboard, OfferedData({"image/png": encode(clear, "PNG")}))
+    assert np.array_equal(worker.jobs[1][0], np.full((4, 8, 3), 255, dtype=np.uint8))
+
+
+@pytest.mark.parametrize("size", [(10_000, 5_001), (60_000, 60_000)])
+@pytest.mark.parametrize("how", ["paste", "drop"])
+def test_offered_image_over_limit_shows_the_limit(window, worker, clipboard, how, size):
+    """Also at a size that Qt itself would refuse to decode."""
+    load(window)
+    give(window, clipboard, how, OfferedData({"image/png": png_header_only(*size)}))
+    assert status(window) == "The image has more than 50 megapixels."
+    assert len(worker.jobs) == 1
+
+
+@pytest.mark.parametrize("content", ["loaded", "unreadable"])
+def test_renamed_source_is_not_overwritten(
+    window, worker, clipboard, dialog, questions, tmp_path, content
+):
+    """The file is known by its identity, not only by the name it had."""
+    source = image_file(tmp_path)
+    if content == "loaded":
+        finished(window, worker, source)
+    else:
+        source.write_bytes(b"not an image")
+        choose(window)
+        paste(window, clipboard, mime(image=picture(), paths=[source]))
+        worker.complete()
+    renamed = source.rename(tmp_path / "renamed.png")
+    before = renamed.read_bytes()
+    dialog.answer = str(renamed)
+    button(window, "Save").click()
+    assert renamed.read_bytes() == before
+    assert "source" in status(window)

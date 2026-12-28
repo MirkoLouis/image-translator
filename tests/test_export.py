@@ -7,6 +7,7 @@ import pytest
 from PIL import Image
 
 from image_translator.export import ExportError, save_png, suggested_name
+from image_translator.image_loading import identity_of, load_image_file
 
 
 def pixels(shade: int = 100) -> np.ndarray:
@@ -75,3 +76,29 @@ def test_suggested_name():
     """The source's name with a suffix, or a plain one."""
     assert suggested_name(Path("a/page.jpg")) == "page_translated.png"
     assert suggested_name(None) == "translated.png"
+
+
+@pytest.mark.parametrize(
+    "stem", ["あ" * 81, "a" * 251, "a" + "あ" * 80, "𠮷" * 62], ids=["kana", "ascii", "mixed", "4b"]
+)
+def test_suggested_name_fits_the_file_system(tmp_path, stem):
+    """At most 255 bytes, cut between characters, and still recognizably the source's."""
+    name = suggested_name(Path(f"{stem}.jpg"))
+    assert 240 <= len(name.encode()) <= 255
+    assert name.endswith("_translated.png")
+    assert stem.startswith(name.removesuffix("_translated.png"))
+    (tmp_path / name).touch()
+
+
+def test_save_refuses_the_renamed_source(tmp_path):
+    """The identity taken from the opened file still names it."""
+    source = tmp_path / "page.png"
+    Image.fromarray(pixels()).save(source)
+    opened = []
+    load_image_file(source, opened.append)
+    assert opened == [identity_of(source)]
+    renamed = source.rename(tmp_path / "other.png")
+    before = renamed.read_bytes()
+    with pytest.raises(ExportError, match="source"):
+        save_png(pixels(7), renamed, source, opened[0])
+    assert renamed.read_bytes() == before

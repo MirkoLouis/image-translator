@@ -36,11 +36,16 @@ from image_translator.blocks import BlockStatus, ImageType
 from image_translator.export import (
     PNG_SUFFIX,
     ExportError,
-    is_same_file,
+    is_source,
     save_png,
     suggested_name,
 )
-from image_translator.image_loading import ImageLoadError, load_image_file
+from image_translator.image_loading import (
+    FileIdentity,
+    ImageLoadError,
+    identity_of,
+    load_image_file,
+)
 from image_translator.log import PACKAGE, describe_error, get_logger
 from image_translator.options import (
     READERS_BY_TYPE,
@@ -54,9 +59,9 @@ from image_translator.pipeline import PipelineResult
 from image_translator.ui.image_input import (
     ImageInput,
     can_use,
+    decode_pixels,
     find_input,
     has_web_link,
-    pixels_to_array,
 )
 from image_translator.ui.image_pane import ImagePane, link_panes
 from image_translator.ui.log_panel import LogPanel
@@ -97,6 +102,8 @@ class MainWindow(QMainWindow):
         self._worker = worker
         self._image: np.ndarray | None = None
         self._source_path: Path | None = None
+        # Taken when the source was read, so that it is known under any later name.
+        self._source_identity: FileIdentity | None = None
         self._pending_path: Path | None = None
         # The job whose outcome is wanted; None when nothing is running for the choices.
         self._job: int | None = None
@@ -138,14 +145,10 @@ class MainWindow(QMainWindow):
         if not self._ready():
             self._set_status(CHOOSE_MESSAGE)
             return False
-        with _busy():
-            try:
-                image = load_image_file(path)
-            except ImageLoadError as error:
-                _logger.error("Loading an image failed: %s", describe_error(error))
-                self._set_status(str(error))
-                return False
-        self.load_array(image, path, note)
+        image, identity = self._read_file(path)
+        if image is None:
+            return False
+        self._show_original(image, path, identity, note)
         return True
 
     def load_array(self, image: np.ndarray, source_path: Path | None, note: str = "") -> None:
@@ -153,8 +156,33 @@ class MainWindow(QMainWindow):
         if not self._ready():
             self._set_status(CHOOSE_MESSAGE)
             return
+        identity = None if source_path is None else identity_of(source_path)
+        self._show_original(image, source_path, identity, note)
+
+    def _read_file(self, path: Path) -> tuple[np.ndarray | None, FileIdentity | None]:
+        """The pixels and identity of an image file; without pixels if it cannot be read."""
+        opened: list[FileIdentity] = []
+        with _busy():
+            try:
+                image = load_image_file(path, opened.append)
+            except ImageLoadError as error:
+                _logger.error("Loading an image failed: %s", describe_error(error))
+                self._set_status(str(error))
+                image = None
+        # A file that was never opened can only be asked for by its path.
+        return image, opened[0] if opened else identity_of(path)
+
+    def _show_original(
+        self,
+        image: np.ndarray,
+        source_path: Path | None,
+        source_identity: FileIdentity | None,
+        note: str,
+    ) -> None:
+        """Take a new image with what is known about its source, and translate it."""
         self._image = image
         self._source_path = source_path
+        self._source_identity = source_identity
         self._note = note
         self._forget_result()
         # Cleared first, so that an old translation never stands beside the new original.
@@ -421,24 +449,28 @@ class MainWindow(QMainWindow):
     def _use_input(self, found: ImageInput, how: str) -> None:
         """Load pasted or dropped content, logging sizes and results but never file names."""
         note = SEVERAL_MESSAGE if found.file_count > 1 else ""
+        identity = None
         if found.path is not None:
-            if self.load_path(found.path, note):
-                height, width = self._image.shape[:2]
-                _logger.info("%s: loaded %dx%d pixels from a file.", how, width, height)
+            image, identity = self._read_file(found.path)
+            if image is not None:
+                self._show_original(image, found.path, identity, note)
+                _logger.info(
+                    "%s: loaded %dx%d pixels from a file.", how, image.shape[1], image.shape[0]
+                )
                 return
             _logger.info("%s: the file was not loaded.", how)
-            if found.pixels is None:
+            if not found.has_pixels:
                 return
         with _busy():
             try:
-                image = pixels_to_array(found.pixels)
+                image = decode_pixels(found)
             except ImageLoadError as error:
                 _logger.error("%s: rejected, %s", how, describe_error(error))
                 self._set_status(str(error))
                 return
         _logger.info("%s: loaded %dx%d pixels.", how, image.shape[1], image.shape[0])
         # A file that could not be read is still the source, which Save must not overwrite.
-        self.load_array(image, found.path, note)
+        self._show_original(image, found.path, identity, note)
 
     def _answer_drag(self, event: QDragMoveEvent) -> None:
         """Offer a copy for images; a link is taken only so that its drop can be explained."""
@@ -455,7 +487,7 @@ class MainWindow(QMainWindow):
 
     def _save(self) -> None:
         """Ask where to save the shown translation, and write it there."""
-        image, source = self._result, self._source_path
+        image, source, identity = self._result, self._source_path, self._source_identity
         folder = str(source.absolute().parent) if source else self._folder
         start = str(Path(folder) / suggested_name(source))
         chosen, _ = QFileDialog.getSaveFileName(self, "Save image", start, SAVE_FILTER)
@@ -468,11 +500,11 @@ class MainWindow(QMainWindow):
                 self._set_status(NOT_PNG_MESSAGE)
                 return
             target = target.with_name(f"{target.name}{PNG_SUFFIX}")
-            if not self._may_replace(target, source):
+            if not self._may_replace(target, source, identity):
                 return
         with _busy():
             try:
-                save_png(image, target, source)
+                save_png(image, target, source, identity)
             except ExportError as error:
                 _logger.error("Saving failed: %s", describe_error(error))
                 self._set_status(str(error))
@@ -481,9 +513,11 @@ class MainWindow(QMainWindow):
         _logger.info("Saved a %dx%d image.", image.shape[1], image.shape[0])
         self._set_status(f"Saved {target.name}")
 
-    def _may_replace(self, target: Path, source: Path | None) -> bool:
+    def _may_replace(
+        self, target: Path, source: Path | None, identity: FileIdentity | None
+    ) -> bool:
         """Ask about a file that the dialog never saw; the source is left to be refused."""
-        if not target.is_file() or (source is not None and is_same_file(source, target)):
+        if not target.is_file() or is_source(target, source, identity):
             return True
         answer = QMessageBox.question(self, "Save image", f"Replace {target.name}?")
         return answer == QMessageBox.StandardButton.Yes

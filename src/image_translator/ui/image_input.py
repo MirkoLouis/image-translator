@@ -1,7 +1,8 @@
 """What clipboard and drag content offers, and pixels from it as an RGB array.
 
 Content comes from other programs and is untrusted. Links are only looked at, never
-fetched.
+fetched. Image bytes are decoded by the file decoder and only in its formats, as Qt's
+decoders take many more, among them SVG, which reads other local files.
 """
 
 from dataclasses import dataclass
@@ -12,20 +13,35 @@ from PIL import Image
 from PySide6.QtCore import QMimeData, QMimeDatabase
 from PySide6.QtGui import QImage, QPixmap
 
-from image_translator.image_loading import check_pixel_count, flatten_image
+from image_translator.image_loading import (
+    check_pixel_count,
+    flatten_image,
+    load_image_bytes,
+)
 
-# The types of the formats that image_loading decodes.
-_FILE_TYPES = frozenset({"image/png", "image/jpeg", "image/webp", "image/bmp"})
+# The types of the formats that image_loading decodes, the preferred one first.
+_IMAGE_TYPES = ("image/png", "image/jpeg", "image/webp", "image/bmp")
+# Qt's own type for an image that is already decoded.
+_QT_IMAGE_TYPE = "application/x-qt-image"
 
 
 @dataclass(frozen=True)
 class ImageInput:
-    """The image found in some content: a local file, pixels, or both."""
+    """The image found in some content: a local file, pixels, or both.
 
-    pixels: QImage | None = None
+    Pixels are either encoded bytes or an image that was already decoded in memory.
+    """
+
     path: Path | None = None
+    encoded: bytes | None = None
+    decoded: QImage | None = None
     # Image files offered, of which only the first is used.
     file_count: int = 0
+
+    @property
+    def has_pixels(self) -> bool:
+        """Whether the content holds the image itself."""
+        return self.encoded is not None or self.decoded is not None
 
 
 def find_input(data: QMimeData) -> ImageInput | None:
@@ -34,16 +50,29 @@ def find_input(data: QMimeData) -> ImageInput | None:
     A local file is preferred to pixels, so that the caller knows which file it must not
     overwrite. Pixels offered with it are kept in case the file cannot be loaded.
     """
-    pixels = _pixels(data)
     paths = _image_files(data)
-    if pixels is None and not paths:
+    encoded = _encoded_image(data)
+    decoded = _decoded_image(data) if encoded is None else None
+    found = ImageInput(paths[0] if paths else None, encoded, decoded, len(paths))
+    if found.path is None and not found.has_pixels:
         return None
-    return ImageInput(pixels, paths[0] if paths else None, len(paths))
+    return found
 
 
 def can_use(data: QMimeData) -> bool:
-    """Whether the content offers an image, without reading its pixels."""
-    return data.hasImage() or bool(_image_files(data))
+    """Whether the content offers an image, without decoding it."""
+    return (
+        any(data.hasFormat(kind) for kind in _IMAGE_TYPES)
+        or _offers_decoded_image(data)
+        or bool(_image_files(data))
+    )
+
+
+def decode_pixels(found: ImageInput) -> np.ndarray:
+    """The pixels of found content as an RGB array, under the rules of image files."""
+    if found.encoded is not None:
+        return load_image_bytes(found.encoded)
+    return pixels_to_array(found.decoded)
 
 
 def has_web_link(data: QMimeData) -> bool:
@@ -67,9 +96,31 @@ def pixels_to_array(image: QImage) -> np.ndarray:
     return flatten_image(view)
 
 
-def _pixels(data: QMimeData) -> QImage | None:
-    """The image data in the content, if it can be read."""
-    if not data.hasImage():
+def _encoded_image(data: QMimeData) -> bytes | None:
+    """The image bytes of the first accepted type that has any."""
+    for kind in _IMAGE_TYPES:
+        if not data.hasFormat(kind):
+            continue
+        content = data.data(kind).data()
+        if content:
+            return content
+    return None
+
+
+def _offers_decoded_image(data: QMimeData) -> bool:
+    """Whether the content is an image in memory, which Qt hands over without decoding.
+
+    Another program offers bytes under some type, which Qt would decode by their content,
+    whatever the type is called.
+    """
+    if not data.hasImage() or any(kind.startswith("image/") for kind in data.formats()):
+        return False
+    return data.data(_QT_IMAGE_TYPE).isEmpty()
+
+
+def _decoded_image(data: QMimeData) -> QImage | None:
+    """The image in memory, if there is one."""
+    if not _offers_decoded_image(data):
         return None
     image = data.imageData()
     if isinstance(image, QPixmap):
@@ -90,4 +141,4 @@ def _is_image_file(path: Path) -> bool:
     # Checked first, as looking into a FIFO or device could block.
     if not path.is_file():
         return False
-    return QMimeDatabase().mimeTypeForFile(str(path)).name() in _FILE_TYPES
+    return QMimeDatabase().mimeTypeForFile(str(path)).name() in _IMAGE_TYPES

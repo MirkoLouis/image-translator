@@ -440,7 +440,7 @@ def test_loading_shows_a_busy_cursor(window, monkeypatch, tmp_path):
     """The cursor is busy during the decode and restored after it."""
     seen = []
 
-    def load_image(path):
+    def load_image(path, on_open):
         """Note the cursor."""
         seen.append(QApplication.overrideCursor().shape())
         return gray_image()

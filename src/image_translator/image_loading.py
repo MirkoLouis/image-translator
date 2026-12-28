@@ -2,6 +2,8 @@
 
 import io
 import logging
+import os
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -10,6 +12,9 @@ from PIL import Image, ImageOps
 MAX_FILE_BYTES = 50 * 1024 * 1024
 MAX_PIXELS = 50_000_000
 ALLOWED_FORMATS = ("PNG", "JPEG", "WEBP", "BMP")
+
+# The device and inode of a file, which stay the same when it is renamed.
+FileIdentity = tuple[int, int]
 
 # log.py imports this module for its error type, so it cannot be imported back.
 _logger = logging.getLogger(__name__)
@@ -22,8 +27,21 @@ class ImageLoadError(Exception):
     """An image cannot be loaded; the message is safe to show to the user."""
 
 
-def load_image_file(path: Path) -> np.ndarray:
-    """Load an image file as an RGB uint8 array."""
+def identity_of(path: Path) -> FileIdentity | None:
+    """The identity of the file at a path, through links too; None if there is none."""
+    try:
+        return _identity(path.stat())
+    except OSError:
+        return None
+
+
+def load_image_file(
+    path: Path, on_open: Callable[[FileIdentity], None] | None = None
+) -> np.ndarray:
+    """Load an image file as an RGB uint8 array.
+
+    on_open receives the identity of the file that is read, also when decoding it fails.
+    """
     try:
         # Opening a FIFO or device could block or never end.
         if not path.is_file():
@@ -31,11 +49,18 @@ def load_image_file(path: Path) -> np.ndarray:
         if path.stat().st_size > MAX_FILE_BYTES:
             raise ImageLoadError(_TOO_LARGE_FILE)
         with path.open("rb") as handle:
+            if on_open is not None:
+                on_open(_identity(os.fstat(handle.fileno())))
             # One byte over the limit, so a file that grew after stat() is still refused.
             data = handle.read(MAX_FILE_BYTES + 1)
     except OSError as error:
         raise ImageLoadError("The image file could not be read.") from error
     return load_image_bytes(data)
+
+
+def _identity(status: os.stat_result) -> FileIdentity:
+    """The identity in a file's status."""
+    return status.st_dev, status.st_ino
 
 
 def load_image_bytes(data: bytes) -> np.ndarray:
