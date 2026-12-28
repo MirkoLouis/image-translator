@@ -53,6 +53,7 @@ class Lfm2Translator:
                 ],
                 temperature=0.5,
                 min_p=0.1,
+                top_p=1.0,
                 repeat_penalty=1.05,
                 seed=0,
                 max_tokens=MAX_TOKENS,
