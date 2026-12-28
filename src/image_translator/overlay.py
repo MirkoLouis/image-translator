@@ -83,7 +83,7 @@ def render_overlay(image: np.ndarray, blocks: list[TextBlock]) -> np.ndarray:
         if _is_drawable(block, width, height)
     ]
     drawable = [block for _, block in numbered]
-    canvas = _to_canvas(image)
+    canvas = to_canvas(image)
     painter = QPainter(canvas)
     backgrounds = [_cover(painter, image, block.text_box) for block in drawable]
     # A second pass, so that no cover can erase an earlier translation.
@@ -270,7 +270,7 @@ def _draw_text(painter: QPainter, fitted: FittedText, color: QColor) -> None:
     painter.restore()
 
 
-def _to_canvas(image: np.ndarray) -> QImage:
+def to_canvas(image: np.ndarray) -> QImage:
     """Copy an RGB array into a paintable QImage that shares no memory with it."""
     pixels = np.ascontiguousarray(image)
     height, width = pixels.shape[:2]
