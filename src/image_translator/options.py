@@ -28,8 +28,8 @@ class ReaderModel(StrEnum):
 class TranslatorModel(StrEnum):
     """Models that translate the text."""
 
-    OPUS = "opus"
     LFM2 = "lfm2"
+    OPUS = "opus"
 
     @property
     def label(self) -> str:
@@ -57,15 +57,15 @@ _LABELS: dict[StrEnum, str] = {
     ReaderModel.V6: "PP-OCRv6",
     ReaderModel.MANGA_LARGE: "Large detector",
     ReaderModel.MANGA_SMALL: "Small detector",
-    TranslatorModel.OPUS: "OPUS-MT (fast)",
-    TranslatorModel.LFM2: "LFM2 (slower)",
+    TranslatorModel.LFM2: "LFM2 (recommended)",
+    TranslatorModel.OPUS: "OPUS-MT (faster, for short text)",
     Device.CPU: "CPU (recommended)",
     Device.GPU: "GPU",
 }
 
 # The first reader of each type is its default.
 READERS_BY_TYPE: dict[ImageType, tuple[ReaderModel, ...]] = {
-    ImageType.SCREENSHOT: (ReaderModel.V4, ReaderModel.V4_FAST, ReaderModel.V5, ReaderModel.V6),
+    ImageType.SCREENSHOT: (ReaderModel.V6, ReaderModel.V4, ReaderModel.V4_FAST, ReaderModel.V5),
     ImageType.MANGA: (ReaderModel.MANGA_LARGE, ReaderModel.MANGA_SMALL),
 }
 
@@ -76,7 +76,7 @@ class PipelineOptions:
 
     image_type: ImageType
     reader: ReaderModel
-    translator: TranslatorModel = TranslatorModel.OPUS
+    translator: TranslatorModel = TranslatorModel.LFM2
     device: Device = Device.CPU
 
     def __post_init__(self) -> None:

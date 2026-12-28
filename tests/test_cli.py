@@ -80,7 +80,7 @@ def test_cli_writes_png_at_original_size(qapp, tmp_path, source, capsys):
     with Image.open(output) as written, Image.open(source) as original:
         assert written.format == "PNG" and written.size == original.size
         assert written.convert("RGB").tobytes() != original.convert("RGB").tobytes()
-    assert loads == [ReaderModel.V4, Device.CPU, TranslatorModel.OPUS]
+    assert loads == [ReaderModel.V6, Device.CPU, TranslatorModel.LFM2]
     captured = capsys.readouterr()
     assert "1 found, 1 translated, 0 skipped" in captured.out
     assert captured.err == ""
@@ -94,10 +94,10 @@ def test_cli_passes_the_choices_on_and_logs_when_verbose(
     """Reader, translator and device reach the pipeline; the log goes to stderr."""
     monkeypatch.setattr(gpu, "prepare_gpu", lambda: None)
     loads = []
-    arguments = ["--type", "manga", "--reader", "manga-small", "--translator", "lfm2"]
+    arguments = ["--type", "manga", "--reader", "manga-small", "--translator", "opus"]
     arguments += ["--device", "gpu", "--verbose", source, tmp_path / "out.png"]
     assert _run(arguments, loads) == 0
-    assert loads == [ReaderModel.MANGA_SMALL, Device.GPU, TranslatorModel.LFM2]
+    assert loads == [ReaderModel.MANGA_SMALL, Device.GPU, TranslatorModel.OPUS]
     captured = capsys.readouterr()
     assert "Image loaded: PNG, 900x200 pixels" in captured.err
     assert "Block 1: box 30,40 to 500,80" in captured.err
@@ -121,6 +121,15 @@ def test_cli_uses_the_default_reader_of_the_type(qapp, tmp_path, source):
     loads = []
     assert _run(["--type", "manga", source, tmp_path / "out.png"], loads) == 0
     assert loads[0] is ReaderModel.MANGA_LARGE
+
+
+def test_cli_help_names_the_defaults(capsys):
+    """The help says what is used when a choice is left out."""
+    with pytest.raises(SystemExit):
+        _run(["--help"])
+    shown = " ".join(capsys.readouterr().out.split())
+    assert "default: v6 for screenshots, manga-large for manga" in shown
+    assert "default: lfm2" in shown
 
 
 @pytest.mark.parametrize("link", [None, "symlink", "hardlink"])

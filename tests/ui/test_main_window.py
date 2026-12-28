@@ -31,7 +31,7 @@ from image_translator.ui import main_window as main_window_module
 from image_translator.ui.image_pane import ImagePane
 from image_translator.ui.main_window import MainWindow
 
-SCREENSHOT_READERS = [ReaderModel.V4, ReaderModel.V4_FAST, ReaderModel.V5, ReaderModel.V6]
+SCREENSHOT_READERS = [ReaderModel.V6, ReaderModel.V4, ReaderModel.V4_FAST, ReaderModel.V5]
 MANGA_READERS = [ReaderModel.MANGA_LARGE, ReaderModel.MANGA_SMALL]
 
 
@@ -226,7 +226,9 @@ def test_original_appears_before_translation_finishes(window, worker):
     assert shown_shade(original(window)) == 100
     assert shown_shade(translated(window)) is None
     assert worker.jobs[0][0] is image
-    assert worker.jobs[0][1] == PipelineOptions(ImageType.SCREENSHOT, ReaderModel.V4)
+    assert worker.jobs[0][1] == PipelineOptions(
+        ImageType.SCREENSHOT, ReaderModel.V6, TranslatorModel.LFM2
+    )
     worker.complete()
     assert shown_shade(translated(window)) == 155
 
@@ -276,15 +278,15 @@ def test_changing_any_choice_processes_image_again(qtbot, window, worker):
     """Reader, Translator and Device each submit the same array once."""
     image = load(window)
     worker.complete()
-    pick(window, "Reader", ReaderModel.V6)
+    pick(window, "Reader", ReaderModel.V4)
     wait_for_jobs(qtbot, worker, 2)
-    pick(window, "Translator", TranslatorModel.LFM2)
+    pick(window, "Translator", TranslatorModel.OPUS)
     wait_for_jobs(qtbot, worker, 3)
     pick(window, "Device", Device.GPU)
     wait_for_jobs(qtbot, worker, 4)
     assert all(job[0] is image for job in worker.jobs)
     assert worker.jobs[3][1] == PipelineOptions(
-        ImageType.SCREENSHOT, ReaderModel.V6, TranslatorModel.LFM2, Device.GPU
+        ImageType.SCREENSHOT, ReaderModel.V4, TranslatorModel.OPUS, Device.GPU
     )
 
 
@@ -292,7 +294,7 @@ def test_changes_in_one_turn_submit_one_job(qtbot, window, worker):
     """Several dropdown changes before the event loop runs are combined."""
     load(window)
     pick(window, "Reader", ReaderModel.V5)
-    pick(window, "Translator", TranslatorModel.LFM2)
+    pick(window, "Translator", TranslatorModel.OPUS)
     pick(window, "Device", Device.GPU)
     wait_for_jobs(qtbot, worker, 2)
     assert worker.jobs[1][1].reader is ReaderModel.V5
@@ -301,7 +303,7 @@ def test_changes_in_one_turn_submit_one_job(qtbot, window, worker):
 def test_choice_without_an_image_submits_nothing(qtbot, window, worker):
     """There is nothing to process yet."""
     choose(window)
-    pick(window, "Translator", TranslatorModel.LFM2)
+    pick(window, "Translator", TranslatorModel.OPUS)
     qtbot.wait(20)
     assert worker.jobs == []
 
@@ -309,7 +311,7 @@ def test_choice_without_an_image_submits_nothing(qtbot, window, worker):
 def test_result_of_replaced_choices_is_ignored(qtbot, window, worker):
     """A result arriving after a change but before the new job is not shown."""
     load(window)
-    pick(window, "Translator", TranslatorModel.LFM2)
+    pick(window, "Translator", TranslatorModel.OPUS)
     worker.complete()
     assert shown_shade(translated(window)) is None
     wait_for_jobs(qtbot, worker, 2)
@@ -319,7 +321,7 @@ def test_old_translation_stays_until_the_new_one_arrives(qtbot, window, worker):
     """While a choice change is processed, the status says that work is running."""
     load(window)
     worker.complete()
-    pick(window, "Translator", TranslatorModel.LFM2)
+    pick(window, "Translator", TranslatorModel.OPUS)
     wait_for_jobs(qtbot, worker, 2)
     assert shown_shade(translated(window)) == 155
     assert status(window) == "Reading and translating…"
@@ -336,7 +338,7 @@ def test_zoom_survives_a_redraw(qtbot, window, worker, translated_only):
     pane.zoom_by(4.0)
     zoom = pane.transform().m11()
     middle = pane.mapToScene(pane.viewport().rect().center())
-    pick(window, "Translator", TranslatorModel.LFM2)
+    pick(window, "Translator", TranslatorModel.OPUS)
     wait_for_jobs(qtbot, worker, 2)
     worker.complete()
     assert pane.transform().m11() == pytest.approx(zoom)
@@ -359,7 +361,7 @@ def test_failed_job_clears_the_translation(qtbot, window, worker):
     """An outdated translation is not left to be taken for the current one."""
     load(window)
     worker.complete()
-    pick(window, "Translator", TranslatorModel.LFM2)
+    pick(window, "Translator", TranslatorModel.OPUS)
     wait_for_jobs(qtbot, worker, 2)
     worker.failed.emit(2, "Model <b>missing</b>.")
     assert shown_shade(translated(window)) is None
@@ -478,7 +480,7 @@ def test_reader_options_follow_the_image_type(window):
     type_button(window, ImageType.SCREENSHOT).setChecked(True)
     assert reader.isEnabled()
     assert items(reader) == [model.label for model in SCREENSHOT_READERS]
-    assert reader.currentData() == ReaderModel.V4
+    assert reader.currentData() == ReaderModel.V6
     type_button(window, ImageType.MANGA).setChecked(True)
     assert items(reader) == [model.label for model in MANGA_READERS]
     assert reader.currentData() == ReaderModel.MANGA_LARGE
@@ -496,12 +498,13 @@ def test_each_type_remembers_its_reader(window):
     assert combo(window, "Reader").currentData() == ReaderModel.MANGA_SMALL
 
 
-def test_cpu_is_the_default_and_marked_recommended(window):
-    """The device dropdown starts on the CPU."""
+def test_cpu_and_lfm2_are_the_defaults(window):
+    """The device starts on the CPU and the translator on LFM2."""
     device = combo(window, "Device")
     assert device.currentData() == Device.CPU
     assert device.currentText() == "CPU (recommended)"
     assert items(combo(window, "Translator")) == [model.label for model in TranslatorModel]
+    assert combo(window, "Translator").currentData() == TranslatorModel.LFM2
 
 
 def test_path_given_early_opens_once_the_choices_are_made(window, worker, tmp_path):

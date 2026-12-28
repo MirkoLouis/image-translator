@@ -4,6 +4,7 @@ import logging
 import re
 import socket
 import weakref
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -31,7 +32,7 @@ from image_translator.pipeline import (
 FIXTURES = Path(__file__).parent / "fixtures"
 SECRET_SOURCE = "秘密の文章"
 SECRET_ENGLISH = "classified sentence"
-SCREENSHOT = PipelineOptions(ImageType.SCREENSHOT, ReaderModel.V4)
+SCREENSHOT = PipelineOptions(ImageType.SCREENSHOT, ReaderModel.V4, TranslatorModel.OPUS)
 
 
 @pytest.fixture(autouse=True)
@@ -224,9 +225,9 @@ def test_changing_translator_reuses_the_reading():
 @pytest.mark.parametrize(
     "second",
     [
-        PipelineOptions(ImageType.SCREENSHOT, ReaderModel.V5),
-        PipelineOptions(ImageType.SCREENSHOT, ReaderModel.V4, device=Device.GPU),
-        PipelineOptions(ImageType.MANGA, ReaderModel.MANGA_LARGE),
+        replace(SCREENSHOT, reader=ReaderModel.V5),
+        replace(SCREENSHOT, device=Device.GPU),
+        replace(SCREENSHOT, image_type=ImageType.MANGA, reader=ReaderModel.MANGA_LARGE),
         None,
     ],
     ids=["reader", "device", "type", "image"],
@@ -271,7 +272,7 @@ def test_only_current_models_stay_loaded(kind):
     fakes = Fakes()
     if kind == "reader":
         pipeline = Pipeline(create, lambda model: fakes.translator)
-        second = PipelineOptions(ImageType.SCREENSHOT, ReaderModel.V5)
+        second = replace(SCREENSHOT, reader=ReaderModel.V5)
     else:
         pipeline = Pipeline(lambda model, device: fakes.reader, create)
         second = PipelineOptions(ImageType.SCREENSHOT, ReaderModel.V4, TranslatorModel.LFM2)

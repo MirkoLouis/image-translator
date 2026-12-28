@@ -158,6 +158,12 @@ the choices stay available in the app instead of being fixed after the benchmark
   | Translator | OPUS-MT (fast), LFM2 (slower) | OPUS-MT, provisional |
   | Device | CPU (recommended), GPU | CPU |
 
+  **Defaults since 2026-12-29** (these replace the table's where they differ): PP-OCRv6 reads
+  screenshots and LFM2 translates, each listed first; the translators are labelled "LFM2
+  (recommended)" and "OPUS-MT (faster, for short text)". Reason: the user compared the choices
+  on their own screenshots, kept PP-OCRv6, and found that OPUS-MT broke down on images with a
+  lot of text. The device and manga defaults are unchanged.
+
 - **Memory.** Only the selected reader and translator stay loaded. Measured load times are
   0.1-0.3 s for the screenshot readers and translators, and 1.4 s for the manga reader.
 - **GPU.** It speeds up reading only. Both translators stay on the CPU: OPUS-MT needs other CUDA

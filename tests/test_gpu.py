@@ -2,6 +2,7 @@
 
 import logging
 import weakref
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -27,8 +28,8 @@ FIXTURE_CASES = [
     (ImageType.MANGA, "manga_vertical.png"),
 ]
 CPU_ONLY = ["CPUExecutionProvider"]
-ON_GPU = PipelineOptions(ImageType.SCREENSHOT, ReaderModel.V4, device=Device.GPU)
-ON_CPU = PipelineOptions(ImageType.SCREENSHOT, ReaderModel.V4)
+ON_CPU = PipelineOptions(ImageType.SCREENSHOT, ReaderModel.V4, TranslatorModel.OPUS)
+ON_GPU = replace(ON_CPU, device=Device.GPU)
 SECRET = "秘密の文章"
 
 

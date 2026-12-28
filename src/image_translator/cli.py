@@ -85,13 +85,14 @@ def _parser() -> argparse.ArgumentParser:
         "--reader",
         type=ReaderModel,
         choices=tuple(ReaderModel),
-        help="default: v4 for screenshots, manga-large for manga",
+        help="default: v6 for screenshots, manga-large for manga",
     )
     parser.add_argument(
         "--translator",
         type=TranslatorModel,
         choices=tuple(TranslatorModel),
-        default=TranslatorModel.OPUS,
+        default=TranslatorModel.LFM2,
+        help="default: lfm2",
     )
     parser.add_argument("--device", type=Device, choices=tuple(Device), default=Device.CPU)
     parser.add_argument("--verbose", action="store_true", help="print every step to stderr")

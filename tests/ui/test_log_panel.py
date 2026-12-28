@@ -205,7 +205,7 @@ def test_no_log_file_is_written(qtbot, window, tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
     load(window)
-    pick(window, "Translator", TranslatorModel.LFM2)
+    pick(window, "Translator", TranslatorModel.OPUS)
     LOGGER.error("Something happened.")
     qtbot.waitUntil(lambda: "Something happened." in text(log_panel(window)))
     window.close()
@@ -231,7 +231,7 @@ def test_real_pipeline_through_the_window_logs_no_text(qtbot):
         choose(window, ImageType.SCREENSHOT)
         window.load_array(load_image_file(FIXTURES / "screenshot_two_lines.png"), None)
         qtbot.waitUntil(lambda: bool(results or failures), timeout=MODEL_WAIT_MS)
-        pick(window, "Translator", TranslatorModel.LFM2)
+        pick(window, "Translator", TranslatorModel.OPUS)
         qtbot.waitUntil(lambda: len(results) == 2 or bool(failures), timeout=MODEL_WAIT_MS)
         assert failures == []
         qtbot.waitUntil(lambda: text(log_panel(window)).count("Run finished") == 2)

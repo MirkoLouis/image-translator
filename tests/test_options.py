@@ -14,11 +14,22 @@ from image_translator.options import (
 
 
 def test_every_reader_belongs_to_one_type_with_the_default_first():
-    """The lists cover each reader once and start with the provisional defaults."""
+    """The lists cover each reader once and start with the defaults."""
     listed = [model for models in READERS_BY_TYPE.values() for model in models]
     assert sorted(listed) == sorted(ReaderModel)
-    assert READERS_BY_TYPE[ImageType.SCREENSHOT][0] is ReaderModel.V4
+    assert READERS_BY_TYPE[ImageType.SCREENSHOT][0] is ReaderModel.V6
     assert READERS_BY_TYPE[ImageType.MANGA][0] is ReaderModel.MANGA_LARGE
+
+
+def test_readers_and_translators_are_listed_default_first():
+    """PP-OCRv6 and LFM2 lead; the other readers keep their order."""
+    assert READERS_BY_TYPE[ImageType.SCREENSHOT] == (
+        ReaderModel.V6,
+        ReaderModel.V4,
+        ReaderModel.V4_FAST,
+        ReaderModel.V5,
+    )
+    assert list(TranslatorModel) == [TranslatorModel.LFM2, TranslatorModel.OPUS]
 
 
 def test_every_choice_has_its_label():
@@ -31,15 +42,18 @@ def test_every_choice_has_its_label():
         "Large detector",
         "Small detector",
     ]
-    assert [model.label for model in TranslatorModel] == ["OPUS-MT (fast)", "LFM2 (slower)"]
+    assert [model.label for model in TranslatorModel] == [
+        "LFM2 (recommended)",
+        "OPUS-MT (faster, for short text)",
+    ]
     assert [device.label for device in Device] == ["CPU (recommended)", "GPU"]
     assert FAST_DETECTION_SIDE == 1280
 
 
-def test_options_default_to_opus_on_the_cpu():
+def test_options_default_to_lfm2_on_the_cpu():
     """Only the type and reader have to be chosen."""
     options = PipelineOptions(ImageType.SCREENSHOT, ReaderModel.V5)
-    assert (options.translator, options.device) == (TranslatorModel.OPUS, Device.CPU)
+    assert (options.translator, options.device) == (TranslatorModel.LFM2, Device.CPU)
 
 
 @pytest.mark.parametrize(
