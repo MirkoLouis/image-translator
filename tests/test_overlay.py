@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 from PySide6.QtGui import QGuiApplication
 
+from image_translator import overlay
 from image_translator.blocks import BlockStatus, Box, TextBlock
 from image_translator.overlay import (
     _fits,
@@ -294,3 +295,139 @@ def test_drawing_details_are_logged_by_block_number(qapp, caplog):
     assert line == "Block 2: font 10 px, box grown, text elided"
     assert any(m.startswith("Drew 1 translations in ") for m in caplog.messages)
     assert "quick" not in caplog.text
+
+
+ASKING = Box(100, 100, 200, 120)
+BESIDE = Box(205, 100, 260, 120)
+ROOMY = (400, 220)
+
+
+def drawn_boxes(monkeypatch, image: np.ndarray, blocks: list[TextBlock]) -> list[Box]:
+    """Render and return the box that each translation was drawn in."""
+    boxes = []
+    draw = overlay._draw_text
+
+    def record(painter, fitted, color):
+        """Note the box, then draw as usual."""
+        boxes.append(fitted.box)
+        draw(painter, fitted, color)
+
+    monkeypatch.setattr(overlay, "_draw_text", record)
+    render_overlay(image, blocks)
+    return boxes
+
+
+def apart(first: Box, second: Box, gap: int = 2) -> bool:
+    """Report whether at least a gap of pixels separates two boxes on one axis."""
+    return (
+        first.right + gap <= second.left
+        or second.right + gap <= first.left
+        or first.bottom + gap <= second.top
+        or second.bottom + gap <= first.top
+    )
+
+
+def contains(outer: Box, inner: Box) -> bool:
+    """Report whether one box holds all of another."""
+    return (
+        outer.left <= inner.left
+        and outer.top <= inner.top
+        and outer.right >= inner.right
+        and outer.bottom >= inner.bottom
+    )
+
+
+@pytest.mark.parametrize(
+    "status",
+    [BlockStatus.LOW_CONFIDENCE, BlockStatus.FAILED, BlockStatus.NOT_JAPANESE],
+)
+def test_grown_box_leaves_an_untranslated_neighbour_untouched(qapp, status):
+    """Long English never changes the pixels of a block that keeps its original."""
+    image = solid(*ROOMY)
+    image[108:112, 210:255] = BLACK
+    result = render_overlay(image, [block(ASKING, LONG_TEXT), block(BESIDE, status=status)])
+    gap_and_neighbour = Box(ASKING.right + 3, BESIDE.top, BESIDE.right, BESIDE.bottom)
+    assert np.array_equal(region(result, gap_and_neighbour), region(image, gap_and_neighbour))
+    assert not np.array_equal(result, image)
+
+
+def test_two_grown_neighbours_do_not_overlap(qapp, monkeypatch):
+    """Translated neighbours both grow, but not into each other."""
+    second = Box(205, 100, 305, 120)
+    blocks = [block(ASKING, LONG_TEXT), block(second, LONG_TEXT)]
+    first_box, second_box = drawn_boxes(monkeypatch, solid(*ROOMY), blocks)
+    assert first_box != ASKING and second_box != second
+    assert apart(first_box, second_box)
+    assert apart(first_box, second)
+    assert apart(second_box, ASKING)
+
+
+def test_growth_stops_at_an_earlier_grown_box(qapp, monkeypatch):
+    """A later translation keeps clear of what an earlier one grew into."""
+    # Close enough that both want the rows between them.
+    lower = Box(100, 128, 200, 148)
+    blocks = [block(ASKING, LONG_TEXT), block(lower, LONG_TEXT)]
+    first_box, second_box = drawn_boxes(monkeypatch, solid(*ROOMY), blocks)
+    assert first_box.bottom > ASKING.bottom
+    assert apart(first_box, second_box)
+
+
+def test_growth_stops_at_a_translated_neighbours_layout_box(qapp, monkeypatch):
+    """A translated block's layout box counts, even where its text box is far away."""
+    other = block(Box(300, 180, 340, 200), layout_box=Box(205, 100, 260, 120))
+    first_box, _ = drawn_boxes(monkeypatch, solid(*ROOMY), [block(ASKING, LONG_TEXT), other])
+    assert first_box.right == 203
+
+
+@pytest.mark.parametrize(
+    ("neighbour", "held", "free"),
+    [
+        (Box(100, 75, 200, 97), ("top", 99), ("bottom", 125)),
+        (Box(100, 123, 200, 145), ("bottom", 121), ("top", 95)),
+        (Box(205, 100, 260, 120), ("right", 203), ("left", 75)),
+        (Box(40, 100, 90, 120), ("left", 92), ("right", 225)),
+    ],
+)
+def test_each_side_is_limited_on_its_own(qapp, neighbour, held, free):
+    """A neighbour stops growth towards it 2 px short and leaves the other sides free."""
+    fitted = fit_text(LONG_TEXT, ASKING, *ROOMY, obstacles=[neighbour])
+    assert getattr(fitted.box, held[0]) == held[1]
+    assert getattr(fitted.box, free[0]) == free[1]
+
+
+def test_growth_keeps_clear_of_a_diagonal_neighbour(qapp):
+    """Growing on two sides does not cover a block that sits off a corner."""
+    corner = Box(205, 123, 260, 145)
+    fitted = fit_text(LONG_TEXT, ASKING, *ROOMY, obstacles=[corner])
+    assert apart(fitted.box, corner)
+
+
+def test_overlapped_side_does_not_grow_or_shrink(qapp):
+    """A neighbour already over the box holds that side where it was."""
+    overlapping = Box(180, 105, 260, 118)
+    fitted = fit_text(LONG_TEXT, ASKING, *ROOMY, obstacles=[overlapping])
+    assert contains(fitted.box, ASKING)
+    assert fitted.box.right == ASKING.right
+    assert fitted.box.left < ASKING.left
+
+
+def test_already_overlapping_pair_keeps_its_layout_boxes(qapp, monkeypatch):
+    """Two boxes that start out overlapping grow only away from each other."""
+    second = Box(180, 100, 280, 120)
+    blocks = [block(ASKING, LONG_TEXT), block(second, LONG_TEXT)]
+    first_box, second_box = drawn_boxes(monkeypatch, solid(*ROOMY), blocks)
+    assert contains(first_box, ASKING) and first_box.right == ASKING.right
+    assert contains(second_box, second) and second_box.left == second.left
+
+
+def test_text_without_room_to_grow_is_elided(qapp):
+    """Boxed in on every side, the text is shortened in its own box."""
+    walls = [
+        Box(100, 80, 200, 99),
+        Box(100, 121, 200, 140),
+        Box(60, 100, 99, 120),
+        Box(201, 100, 240, 120),
+    ]
+    fitted = fit_text(LONG_TEXT, ASKING, *ROOMY, obstacles=walls)
+    assert fitted.box == ASKING
+    assert fitted.elided and fitted.text.endswith("…")

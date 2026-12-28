@@ -1,7 +1,7 @@
 """Cover source text and draw its translation in place, with Qt painting."""
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -16,6 +16,8 @@ MAX_FONT_PX = 48
 MIN_FONT_PX = 10
 RING_PX = 3
 MAX_GROWTH = 1.5
+# Pixels a grown box leaves between itself and another block.
+GAP_PX = 2
 ELLIPSIS = "…"
 
 Color = tuple[int, int, int]
@@ -54,8 +56,17 @@ def sample_background(image: np.ndarray, box: Box) -> Color:
     return int(red), int(green), int(blue)
 
 
-def fit_text(text: str, box: Box, image_width: int, image_height: int) -> FittedText:
-    """Choose a font size for text in a box, growing the box or eliding only if needed."""
+def fit_text(
+    text: str,
+    box: Box,
+    image_width: int,
+    image_height: int,
+    obstacles: Sequence[Box] = (),
+) -> FittedText:
+    """Choose a font size for text in a box, growing the box or eliding only if needed.
+
+    The box grows toward an obstacle only as far as GAP_PX short of it.
+    """
     _require_gui_application()
     box = box.clamped(image_width, image_height)
     size = _largest_size(text, box, break_words=False)
@@ -65,7 +76,7 @@ def fit_text(text: str, box: Box, image_width: int, image_height: int) -> Fitted
     size = _largest_size(text, box, break_words=True)
     if size is not None:
         return FittedText(text, box, size, elided=False)
-    grown = _grown(box, image_width, image_height)
+    grown = _grown(box, image_width, image_height, obstacles)
     if _fits(text, grown, MIN_FONT_PX, break_words=True):
         return FittedText(text, grown, MIN_FONT_PX, elided=False)
     return FittedText(_elide(text, grown), grown, MIN_FONT_PX, elided=True)
@@ -86,9 +97,12 @@ def render_overlay(image: np.ndarray, blocks: list[TextBlock]) -> np.ndarray:
     canvas = to_canvas(image)
     painter = QPainter(canvas)
     backgrounds = [_cover(painter, image, block.text_box) for block in drawable]
+    used_boxes: list[Box] = []
     # A second pass, so that no cover can erase an earlier translation.
     for (number, block), background in zip(numbered, backgrounds, strict=True):
-        fitted = fit_text(block.translation, block.layout_box, width, height)
+        obstacles = _other_boxes(blocks, number) + used_boxes
+        fitted = fit_text(block.translation, block.layout_box, width, height, obstacles)
+        used_boxes.append(fitted.box)
         _log_fit(number, fitted, block.layout_box.clamped(width, height))
         _draw_text(painter, fitted, _text_color(background))
     painter.end()
@@ -118,6 +132,13 @@ def _is_drawable(block: TextBlock, image_width: int, image_height: int) -> bool:
     boxes = (block.text_box, block.layout_box)
     clamped = [box.clamped(image_width, image_height) for box in boxes]
     return all(box.width > 0 and box.height > 0 for box in clamped)
+
+
+def _other_boxes(blocks: list[TextBlock], number: int) -> list[Box]:
+    """The areas of every other block that a translation must not grow into."""
+    others = [block for other, block in enumerate(blocks, 1) if other != number]
+    translated = [block for block in others if block.status is BlockStatus.TRANSLATED]
+    return [block.text_box for block in others] + [block.layout_box for block in translated]
 
 
 def _font(size: int) -> QFont:
@@ -198,13 +219,36 @@ def _largest_size(text: str, box: Box, break_words: bool) -> int | None:
     )
 
 
-def _grown(box: Box, image_width: int, image_height: int) -> Box:
-    """Enlarge a box around its center by up to MAX_GROWTH per side, within the image."""
+def _grown(box: Box, image_width: int, image_height: int, obstacles: Sequence[Box]) -> Box:
+    """Enlarge a box around its center by up to MAX_GROWTH, within the image and obstacles."""
     extra_x = int(box.width * (MAX_GROWTH - 1) / 2)
     extra_y = int(box.height * (MAX_GROWTH - 1) / 2)
-    return Box(
+    wanted = Box(
         box.left - extra_x, box.top - extra_y, box.right + extra_x, box.bottom + extra_y
     ).clamped(image_width, image_height)
+    widened = _widened(box, wanted, obstacles)
+    # Height comes second and checks the new width, so no corner is grown into.
+    turned = [_transposed(obstacle) for obstacle in obstacles]
+    return _transposed(_widened(_transposed(widened), _transposed(wanted), turned))
+
+
+def _widened(box: Box, wanted: Box, obstacles: Sequence[Box]) -> Box:
+    """Move left and right toward the wanted box, each stopping short of what is beside it."""
+    left, right = wanted.left, wanted.right
+    for obstacle in obstacles:
+        if obstacle.bottom + GAP_PX <= box.top or obstacle.top - GAP_PX >= box.bottom:
+            continue
+        if obstacle.left - GAP_PX < box.left:
+            left = max(left, obstacle.right + GAP_PX)
+        if obstacle.right + GAP_PX > box.right:
+            right = min(right, obstacle.left - GAP_PX)
+    # An obstacle already on a side holds it where it was; the box never shrinks.
+    return Box(min(left, box.left), box.top, max(right, box.right), box.bottom)
+
+
+def _transposed(box: Box) -> Box:
+    """Swap the axes, so that widening can also change a height."""
+    return Box(box.top, box.left, box.bottom, box.right)
 
 
 def _elide(text: str, box: Box) -> str:
