@@ -1,0 +1,71 @@
+"""Safe decoding of untrusted image files and bytes into RGB arrays."""
+
+import io
+from pathlib import Path
+
+import numpy as np
+from PIL import Image, ImageOps
+
+MAX_FILE_BYTES = 50 * 1024 * 1024
+MAX_PIXELS = 50_000_000
+ALLOWED_FORMATS = ("PNG", "JPEG", "WEBP", "BMP")
+
+_TOO_LARGE_FILE = "The image is larger than 50 MB."
+_TOO_MANY_PIXELS = "The image has more than 50 megapixels."
+
+
+class ImageLoadError(Exception):
+    """An image cannot be loaded; the message is safe to show to the user."""
+
+
+def load_image_file(path: Path) -> np.ndarray:
+    """Load an image file as an RGB uint8 array."""
+    try:
+        # Opening a FIFO or device could block or never end.
+        if not path.is_file():
+            raise ImageLoadError("The image file does not exist or is not a regular file.")
+        if path.stat().st_size > MAX_FILE_BYTES:
+            raise ImageLoadError(_TOO_LARGE_FILE)
+        with path.open("rb") as handle:
+            # One byte over the limit, so a file that grew after stat() is still refused.
+            data = handle.read(MAX_FILE_BYTES + 1)
+    except OSError as error:
+        raise ImageLoadError("The image file could not be read.") from error
+    return load_image_bytes(data)
+
+
+def load_image_bytes(data: bytes) -> np.ndarray:
+    """Decode image bytes as an upright RGB uint8 array on a white background."""
+    if len(data) > MAX_FILE_BYTES:
+        raise ImageLoadError(_TOO_LARGE_FILE)
+    try:
+        return _decode(data)
+    except ImageLoadError:
+        raise
+    except Image.DecompressionBombError as error:
+        raise ImageLoadError(_TOO_MANY_PIXELS) from error
+    # Pillow's decoders raise many unrelated types on hostile input.
+    except Exception as error:
+        raise ImageLoadError("The image is damaged or not a PNG, JPEG, WebP or BMP.") from error
+
+
+def _decode(data: bytes) -> np.ndarray:
+    """Check the header size, then decode the first frame."""
+    with Image.open(io.BytesIO(data), formats=ALLOWED_FORMATS) as image:
+        width, height = image.size
+        if width * height > MAX_PIXELS:
+            raise ImageLoadError(_TOO_MANY_PIXELS)
+        image.load()
+        return np.array(_to_rgb(ImageOps.exif_transpose(image)))
+
+
+def _to_rgb(image: Image.Image) -> Image.Image:
+    """Convert to 8-bit RGB, compositing any transparency on white."""
+    if image.mode.startswith("I;16"):
+        # convert() would clip every value above 255 to white.
+        image = Image.fromarray((np.asarray(image) >> 8).astype(np.uint8))
+    if not image.has_transparency_data:
+        return image.convert("RGB")
+    foreground = image.convert("RGBA")
+    background = Image.new("RGBA", foreground.size, "white")
+    return Image.alpha_composite(background, foreground).convert("RGB")

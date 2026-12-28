@@ -1,0 +1,37 @@
+[project]
+name = "image-translator"
+version = "0.1.0"
+description = "Local Japanese-to-English translator for screenshots and manga pages"
+requires-python = ">=3.14"
+dependencies = [
+    "ctranslate2==4.9.5",
+    "numpy==2.5.5",
+    "onnxruntime==1.32.0",
+    "pillow==13.0.0",
+    "pyside6-essentials==6.12.1",
+    "rapidocr==3.10.1",
+    "sentencepiece==0.2.3",
+]
+
+[project.scripts]
+image-translator = "image_translator.app:main"
+
+[build-system]
+requires = ["uv_build>=0.12.15,<0.13"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--basetemp=.pytest_tmp"
+markers = ["models: needs the downloaded models; fails when they are missing"]
+
+[dependency-groups]
+dev = [
+    "psutil==7.2.2",
+    "pytest==9.2.0",
+    "pytest-qt==4.5.0",
+    "ruff>=0.17.8",
+]
+
+[tool.ruff]
+line-length = 100
