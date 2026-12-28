@@ -459,3 +459,106 @@ uv run pytest -m models --basetemp=.pytest_tmp_models
 ```
 
 - [ ] **Step 3:** Run the `spec-reviewer` subagent against the spec and this plan. Fix blocking gaps. Commit `docs: add README`.
+
+---
+
+# Amendment 1 (2026-12-28)
+
+Implements Amendment 1 of the spec. Where it differs from the tasks above, this section wins.
+
+**Constraint changes**
+- "Images and recognized text never reach a log" stays, and now also covers translations and exception messages.
+- `llama-cpp-python==0.3.38` moves from the `lfm2` group to the main dependencies.
+- Task 6 step 6 no longer blocks: defaults are provisional, and the user changes them after comparing in the app.
+
+**Verified for this amendment:** loading `/run/host/run/opengl-driver/lib/libcuda.so.1` with `ctypes` and then calling `onnxruntime.preload_dlls()` gives a working CUDA session without `LD_LIBRARY_PATH` (0.11 s against 0.86 s on the fixture). Without the driver, ONNX Runtime falls back to the CPU and only prints an error.
+
+| Branch | Tasks |
+| --- | --- |
+| `feat/translated-image` | 7, 8 (extended), 8A |
+| `feat/desktop-window` | 9, 10, 11 (extended), 11A |
+| `feat/input-and-export` | 12, 13 |
+
+### Task 8 changes: options, logging and small renderer fixes
+
+**Files, added:** `src/image_translator/options.py`, `src/image_translator/log.py`, `tests/test_options.py`, `tests/test_log.py`; modify `overlay.py`
+
+**Interfaces (replacing Task 8's `Pipeline` constructor and `run`):**
+- `ReaderModel(StrEnum)`: `V4`, `V4_FAST`, `V5`, `V6`, `MANGA_LARGE`, `MANGA_SMALL`; `TranslatorModel(StrEnum)`: `OPUS`, `LFM2`; `Device(StrEnum)`: `CPU`, `GPU`
+- `READERS_BY_TYPE: dict[ImageType, tuple[ReaderModel, ...]]`, default first; every member has a `label`
+- `PipelineOptions(image_type, reader, translator=OPUS, device=CPU)`, frozen; raises `ValueError` when the reader doesn't belong to the image type
+- `Pipeline(create_reader: Callable[[ReaderModel, Device], Reader], create_translator: Callable[[TranslatorModel], Translator])`
+- `Pipeline.run(image, options, is_cancelled=...) -> PipelineResult`
+- `log.py`: `get_logger(name) -> logging.Logger` under `image_translator`; `describe_error(error: BaseException) -> str`, giving the exception type and the file:line of each frame but never the message; `ModelError` and `ImageLoadError` messages are safe and are included
+
+**Extra tests**
+
+```python
+def test_changing_translator_reuses_the_reading():      # reader called once for two runs
+def test_changing_image_or_reader_reads_again():        # same-size different image too
+def test_only_current_models_stay_loaded():             # old reader is released before the new one loads
+def test_failed_load_does_not_poison_the_next_run():
+def test_every_stage_is_logged_with_its_time():
+def test_log_never_contains_text():                     # source, translation, and a fake error quoting both
+def test_describe_error_omits_the_message():
+def test_options_reject_a_reader_of_the_other_type():
+def test_text_color_has_the_higher_contrast():          # gray 150 gives black, navy gives white
+def test_broken_word_uses_the_largest_size_that_fits():
+```
+
+- CLI: `--reader`, `--translator`, `--device {cpu,gpu}`, `--verbose`. The log goes to stderr.
+- Renderer: choose black or white by higher contrast ratio; search font sizes with broken words too, before growing the box; sample the background from a crop instead of a full-size mask.
+- **User check:** render both of the user's screenshots with every screenshot reader and translator into `benchmarks/results/rendered/`, for the user to compare before the window exists.
+
+### Task 8A: GPU option
+
+**Files:** Create `src/image_translator/gpu.py`, `tests/test_gpu.py`; modify `pyproject.toml`, `readers/onnx_session.py`, `readers/screenshot.py`, `readers/manga.py`, `pipeline.py`
+
+**Interfaces (produces):** `prepare_gpu() -> str | None`, returning `None` when CUDA is ready, else the reason in plain words; `PipelineResult.device: Device` and `PipelineResult.device_note: str`
+
+- `onnxruntime` and `onnxruntime-gpu[cuda,cudnn]==1.32.0` can't be installed together. Move them to conflicting dependency groups `cpu` (default) and `gpu`. The GPU environment is separate, chosen with `UV_PROJECT_ENVIRONMENT=.venv-gpu`, so the CPU one is never changed.
+- Look for the driver in the normal library path first, then in `/run/host/run/opengl-driver/lib` and `/run/opengl-driver/lib`.
+- After loading a reader for the GPU, check every session's active providers. If CUDA isn't active, or a run fails on the GPU, read on the CPU and fill in `device_note`.
+
+```python
+def test_cpu_only_package_gives_a_reason():
+def test_missing_driver_gives_a_reason():
+def test_silent_cpu_fallback_is_detected_and_noted():
+def test_gpu_failure_while_reading_falls_back_to_cpu():   # for example out of memory
+def test_cpu_never_touches_the_gpu_code():
+```
+
+- Verify for real with both fixtures in the GPU environment.
+
+### Task 9 change
+
+`TranslationWorker.submit(image, options: PipelineOptions) -> int`.
+
+### Task 11 changes: dropdowns
+
+- Reader options follow the image type, and each type remembers its last choice. Selecting the type fills in the default reader.
+- Changing Reader, Translator or Device with an image loaded processes it again. A GPU fallback appears in the status bar.
+
+```python
+def test_reader_options_follow_the_image_type():
+def test_each_type_remembers_its_reader():
+def test_changing_any_choice_processes_image_again():
+def test_cpu_is_the_default_and_marked_recommended():
+def test_gpu_fallback_reason_is_shown():
+```
+
+### Task 11A: Log panel
+
+**Files:** Create `src/image_translator/ui/log_panel.py`, `tests/ui/test_log_panel.py`; modify `ui/main_window.py`
+
+**Interfaces (produces):** `LogPanel(QDockWidget)` with `attach(logger: logging.Logger)` and `detach()`
+
+```python
+def test_records_from_the_worker_thread_appear():         # delivered through a signal
+def test_only_the_last_5000_lines_are_kept():
+def test_markup_in_a_record_is_shown_literally():
+def test_copy_and_clear():
+def test_panel_starts_hidden_and_show_log_toggles_it():
+def test_closing_detaches_the_handler():
+def test_no_log_file_is_written():
+```

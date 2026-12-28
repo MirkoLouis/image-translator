@@ -140,3 +140,33 @@ All visual checks are done by the user.
 
 Python version and packaging tool, grouping thresholds, confidence cutoff,
 font choice, and module layout, within the project conventions.
+
+## Amendment 1 (2026-12-28): choices in the app, GPU option, log panel
+
+Where this differs from the text above, this section wins.
+
+**Why:** results can't be judged from a text report. The user compares them on the image, so
+the choices stay available in the app instead of being fixed after the benchmark.
+
+- **Model choices.** The window has dropdowns for Reader, Translator and Device. Changing one
+  processes the current image again. Changing only the translator reuses the text already read.
+
+  | Dropdown | Options | Default |
+  | --- | --- | --- |
+  | Reader, Screenshot | PP-OCRv4, PP-OCRv4 fast (1280 px), PP-OCRv5, PP-OCRv6 | PP-OCRv4, provisional |
+  | Reader, Manga | Large detector, Small detector | Large, provisional |
+  | Translator | OPUS-MT (fast), LFM2 (slower) | OPUS-MT, provisional |
+  | Device | CPU (recommended), GPU | CPU |
+
+- **Memory.** Only the selected reader and translator stay loaded. Measured load times are
+  0.1-0.3 s for the screenshot readers and translators, and 1.4 s for the manga reader.
+- **GPU.** It speeds up reading only. Both translators stay on the CPU: OPUS-MT needs other CUDA
+  libraries and takes 0.14 s per image, and LFM2 is a CPU build. The GPU packages take about
+  2.4 GB and are a separate, optional install. If GPU is chosen and can't be used, the app reads
+  on the CPU and says why.
+- **Log panel.** A panel in the window, hidden until "Show log" is pressed, lists every step:
+  image size and format, models and load times, device in use, blocks found with position,
+  confidence and status, translation time, drawing details, and errors. Blocks appear by number.
+  - Recognized and translated text never appears in the log, including through error messages.
+  - The log is kept in memory only (the last 5000 lines). Copy and Clear buttons; no log file.
+- The command line gets the same choices, and `--verbose` prints the same log.
