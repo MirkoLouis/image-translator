@@ -40,6 +40,11 @@ def block(
     return TextBlock(box, layout_box or box, "こんにちは", 0.9, translation, status)
 
 
+def drawn_image(image: np.ndarray, blocks: list[TextBlock]) -> np.ndarray:
+    """Render and return only the image."""
+    return render_overlay(image, blocks).image
+
+
 def region(image: np.ndarray, box: Box) -> np.ndarray:
     """Return the pixels inside a box."""
     return image[box.top : box.bottom, box.left : box.right]
@@ -56,7 +61,7 @@ def test_input_image_is_not_modified(qapp):
     """Rendering returns a new array and leaves the source as it was."""
     image = solid(200, 80)
     original = image.copy()
-    result = render_overlay(image, [block(Box(20, 20, 180, 60))])
+    result = drawn_image(image, [block(Box(20, 20, 180, 60))])
     assert np.array_equal(image, original)
     assert not np.shares_memory(result, image)
     assert result.shape == image.shape and result.dtype == np.uint8
@@ -91,8 +96,8 @@ def test_only_translated_blocks_change_pixels(qapp):
         for status in BlockStatus
         if status is not BlockStatus.TRANSLATED
     ]
-    assert np.array_equal(render_overlay(image, skipped), image)
-    translated = render_overlay(image, [block(Box(20, 20, 80, 40))])
+    assert np.array_equal(drawn_image(image, skipped), image)
+    translated = drawn_image(image, [block(Box(20, 20, 80, 40))])
     assert not np.array_equal(translated, image)
     assert outside_unchanged(image, translated, Box(20, 20, 80, 40))
 
@@ -102,7 +107,7 @@ def test_blank_translation_is_skipped(qapp, translation):
     """A block with nothing to write keeps its original text."""
     image = solid(100, 60)
     image[20:40, 20:80] = BLACK
-    result = render_overlay(image, [block(Box(20, 20, 80, 40), translation)])
+    result = drawn_image(image, [block(Box(20, 20, 80, 40), translation)])
     assert np.array_equal(result, image)
 
 
@@ -110,14 +115,14 @@ def test_blank_translation_is_skipped(qapp, translation):
 def test_box_without_area_is_skipped(qapp, box):
     """Empty and fully outside boxes draw nothing."""
     image = solid(100, 60)
-    assert np.array_equal(render_overlay(image, [block(box)]), image)
+    assert np.array_equal(drawn_image(image, [block(box)]), image)
 
 
 @pytest.mark.parametrize(("background", "ink"), [(NAVY, WHITE), (WHITE, BLACK)])
 def test_text_color_contrasts(qapp, background, ink):
     """Dark backgrounds get white text and light ones black text."""
     box = Box(20, 20, 180, 60)
-    result = region(render_overlay(solid(200, 80, background), [block(box)]), box)
+    result = region(drawn_image(solid(200, 80, background), [block(box)]), box)
     assert np.all(result == ink, axis=2).any()
     # Antialiased edges are blends, so no channel may leave the background-to-ink range.
     low, high = np.minimum(background, ink), np.maximum(background, ink)
@@ -127,7 +132,7 @@ def test_text_color_contrasts(qapp, background, ink):
 def test_text_is_centered(qapp):
     """Ink sits in the middle of the box on both axes."""
     box = Box(20, 20, 320, 120)
-    result = render_overlay(solid(340, 140), [block(box, "HOME")])
+    result = drawn_image(solid(340, 140), [block(box, "HOME")])
     rows, columns = np.nonzero(np.any(result != 255, axis=2))
     assert abs((columns.min() + columns.max() + 1) / 2 - 170) <= 3
     assert abs((rows.min() + rows.max() + 1) / 2 - 70) <= 4
@@ -138,8 +143,8 @@ def test_later_cover_does_not_erase_earlier_translation(qapp):
     first = block(Box(10, 10, 110, 40))
     second = block(Box(10, 10, 110, 40), layout_box=Box(10, 60, 110, 90))
     image = solid(120, 100)
-    alone = render_overlay(image, [first])
-    together = render_overlay(image, [first, second])
+    alone = drawn_image(image, [first])
+    together = drawn_image(image, [first, second])
     assert np.array_equal(region(together, first.layout_box), region(alone, first.layout_box))
 
 
@@ -157,7 +162,7 @@ def test_one_line_fits_small_screenshot_box(qapp):
     fitted = fit_text(text, box, 400, 100)
     assert (fitted.text, fitted.box, fitted.elided) == (text, box, False)
     assert fitted.font_px >= 14
-    result = render_overlay(solid(400, 100), [block(box, text)])
+    result = drawn_image(solid(400, 100), [block(box, text)])
     rows = np.nonzero(np.any(result != 255, axis=2))[0]
     assert box.top < rows.min() and rows.max() < box.bottom - 1
 
@@ -177,7 +182,7 @@ def test_long_word_wraps_inside_narrow_box(qapp):
     fitted = fit_text("Congratulations", box, 200, 260)
     assert (fitted.text, fitted.box, fitted.elided) == ("Congratulations", box, False)
     image = solid(200, 260)
-    result = render_overlay(image, [block(box, "Congratulations")])
+    result = drawn_image(image, [block(box, "Congratulations")])
     assert outside_unchanged(image, result, box)
     rows = np.nonzero(np.any(result != 255, axis=2))[0]
     assert rows.max() - rows.min() > fitted.font_px  # more than one line
@@ -195,7 +200,7 @@ def test_broken_word_uses_the_largest_size_that_fits(qapp):
 def test_word_that_fits_at_a_smaller_size_is_not_broken(qapp):
     """The font shrinks to keep a word whole even when the box is tall."""
     box = Box(0, 0, 100, 300)
-    result = render_overlay(solid(100, 300), [block(box, "Congratulations")])
+    result = drawn_image(solid(100, 300), [block(box, "Congratulations")])
     rows = np.nonzero(np.any(result != 255, axis=2))[0]
     fitted = fit_text("Congratulations", box, 100, 300)
     assert 10 <= fitted.font_px < 20
@@ -241,7 +246,7 @@ def test_area_gained_by_growing_is_not_covered(qapp):
     box = Box(70, 40, 130, 60)
     fitted = fit_text(LONG_TEXT, box, 200, 100)
     assert fitted.box.top <= 36
-    result = render_overlay(image, [block(box, LONG_TEXT)])
+    result = drawn_image(image, [block(box, LONG_TEXT)])
     assert np.all(result[36, 70:130] == BLACK)
 
 
@@ -250,15 +255,15 @@ def test_renders_on_a_worker_thread(qapp):
     image = solid(200, 80, NAVY)
     blocks = [block(Box(20, 20, 180, 60))]
     with ThreadPoolExecutor(max_workers=1) as pool:
-        threaded = pool.submit(render_overlay, image, blocks).result()
-    assert np.array_equal(threaded, render_overlay(image, blocks))
+        threaded = pool.submit(drawn_image, image, blocks).result()
+    assert np.array_equal(threaded, drawn_image(image, blocks))
 
 
 def test_missing_gui_application_is_reported(monkeypatch):
     """Without a QGuiApplication the caller gets an error instead of a crash."""
     monkeypatch.setattr(QGuiApplication, "instance", staticmethod(lambda: None))
     with pytest.raises(RuntimeError, match="QGuiApplication"):
-        render_overlay(solid(100, 60), [block(Box(20, 20, 80, 40))])
+        drawn_image(solid(100, 60), [block(Box(20, 20, 80, 40))])
     with pytest.raises(RuntimeError, match="QGuiApplication"):
         fit_text("Hello", Box(0, 0, 100, 40), 100, 40)
 
@@ -290,7 +295,7 @@ def test_drawing_details_are_logged_by_block_number(qapp, caplog):
         block(Box(10, 50, 70, 70), LONG_TEXT),
     ]
     with caplog.at_level(logging.DEBUG, logger="image_translator"):
-        render_overlay(solid(200, 100), blocks)
+        drawn_image(solid(200, 100), blocks)
     (line,) = [m for m in caplog.messages if m.startswith("Block ")]
     assert line == "Block 2: font 10 px, box grown, text elided"
     assert any(m.startswith("Drew 1 translations in ") for m in caplog.messages)
@@ -313,7 +318,7 @@ def drawn_boxes(monkeypatch, image: np.ndarray, blocks: list[TextBlock]) -> list
         draw(painter, fitted, color)
 
     monkeypatch.setattr(overlay, "_draw_text", record)
-    render_overlay(image, blocks)
+    drawn_image(image, blocks)
     return boxes
 
 
@@ -345,7 +350,7 @@ def test_grown_box_leaves_an_untranslated_neighbour_untouched(qapp, status):
     """Long English never changes the pixels of a block that keeps its original."""
     image = solid(*ROOMY)
     image[108:112, 210:255] = BLACK
-    result = render_overlay(image, [block(ASKING, LONG_TEXT), block(BESIDE, status=status)])
+    result = drawn_image(image, [block(ASKING, LONG_TEXT), block(BESIDE, status=status)])
     gap_and_neighbour = Box(ASKING.right + 3, BESIDE.top, BESIDE.right, BESIDE.bottom)
     assert np.array_equal(region(result, gap_and_neighbour), region(image, gap_and_neighbour))
     assert not np.array_equal(result, image)
@@ -431,3 +436,17 @@ def test_text_without_room_to_grow_is_elided(qapp):
     fitted = fit_text(LONG_TEXT, ASKING, *ROOMY, obstacles=walls)
     assert fitted.box == ASKING
     assert fitted.elided and fitted.text.endswith("…")
+
+
+def test_drawn_boxes_are_returned_for_each_block_in_order(qapp, monkeypatch):
+    """One entry per block given: the box its English was drawn in, or None."""
+    blocks = [
+        block(BESIDE, status=BlockStatus.FAILED),
+        block(ASKING, LONG_TEXT),
+        block(Box(20, 20, 80, 40), "   "),
+        block(Box(20, 160, 60, 180), layout_box=Box(20, 160, 140, 200)),
+    ]
+    used = drawn_boxes(monkeypatch, solid(*ROOMY), blocks)
+    result = render_overlay(solid(*ROOMY), blocks)
+    assert result.drawn_boxes == (None, used[0], None, used[1])
+    assert used[0] != ASKING and used[1] == Box(20, 160, 140, 200)

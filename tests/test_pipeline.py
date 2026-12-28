@@ -400,7 +400,7 @@ def test_fixture_runs_end_to_end_without_network(qapp, caplog, monkeypatch, imag
     options = PipelineOptions(image_type, READERS_BY_TYPE[image_type][0])
     with caplog.at_level(logging.DEBUG, logger="image_translator"):
         result = pipeline.run(pixels, options)
-        rendered = render_overlay(pixels, result.blocks)
+        rendered = render_overlay(pixels, result.blocks).image
     assert result.translated_count >= 1
     assert not np.array_equal(rendered, pixels)
     for found in result.blocks:

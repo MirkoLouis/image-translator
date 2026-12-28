@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from image_translator.blocks import BlockStatus, Box, TextBlock
+from image_translator.overlay import render_overlay
 from image_translator.ui.image_pane import ImagePane, link_panes
 
 VIEW_WIDTH, VIEW_HEIGHT = 400, 300
@@ -307,13 +308,93 @@ def test_hover_explains_an_untranslated_block(make_pane, status, reason):
     assert plain(tooltip_at(pane, 200, 150)) == f"こんにちは\n\n{reason}"
 
 
-def test_hover_covers_the_text_box_only(make_pane):
-    """Hover regions are the text boxes, not the larger layout boxes."""
+def test_hover_covers_the_drawn_english_where_it_is_shown(make_pane):
+    """The drawn box responds on the translated pane only; the text box on both."""
+    original, translated = make_pane(), make_pane()
+    for pane in (original, translated):
+        pane.set_image(gray_image())
+    original.set_blocks([block()], outline=False)
+    translated.set_blocks([block()], drawn_boxes=[Box(100, 100, 400, 300)])
+    assert tooltip_at(original, 105, 105) and tooltip_at(translated, 105, 105)
+    assert plain(tooltip_at(translated, 350, 250)) == "こんにちは\n\nHello"
+    assert not tooltip_at(original, 350, 250)
+    assert not tooltip_at(translated, 450, 350)
+
+
+def test_hover_covers_both_boxes_when_the_english_is_elsewhere(make_pane):
+    """A drawn box that does not hold the text box adds to it rather than replacing it."""
     pane = make_pane()
     pane.set_image(gray_image())
-    pane.set_blocks([block()])
-    assert tooltip_at(pane, 105, 105)
+    pane.set_blocks([block()], drawn_boxes=[Box(500, 400, 700, 500)])
+    assert tooltip_at(pane, 200, 150) and tooltip_at(pane, 600, 450)
+    assert not tooltip_at(pane, 400, 300)
+
+
+def test_hover_covers_a_grown_box(make_pane):
+    """A box grown past both of the block's own boxes responds."""
+    pane = make_pane()
+    pane.set_image(gray_image())
+    english = "a long sentence that cannot fit in its box " * 30
+    small = TextBlock(
+        Box(400, 300, 460, 320),
+        Box(400, 300, 460, 320),
+        "こんにちは",
+        0.9,
+        english,
+        BlockStatus.TRANSLATED,
+    )
+    rendered = render_overlay(gray_image(), [small])
+    (grown,) = rendered.drawn_boxes
+    assert grown.left < small.text_box.left
+    pane.set_blocks([small], drawn_boxes=rendered.drawn_boxes)
+    assert tooltip_at(pane, grown.left + 2, grown.top + 2)
+
+
+def test_low_confidence_block_responds_in_its_text_box_only(make_pane):
+    """Nothing is drawn for it, so its larger layout box stays silent."""
+    pane = make_pane()
+    pane.set_image(gray_image())
+    skipped = block(BlockStatus.LOW_CONFIDENCE, translation="")
+    pane.set_blocks([skipped], drawn_boxes=render_overlay(gray_image(), [skipped]).drawn_boxes)
+    assert tooltip_at(pane, 200, 150)
     assert not tooltip_at(pane, 350, 250)
+
+
+@pytest.mark.parametrize("reverse", [False, True], ids=["in order", "reversed"])
+def test_overlapping_regions_prefer_the_text_box_then_the_smaller(make_pane, reverse):
+    """A text box beats any drawn box; between two drawn boxes the smaller one wins."""
+    pane = make_pane()
+    pane.set_image(gray_image())
+    boxes = {"wide": Box(100, 100, 200, 150), "narrow": Box(300, 300, 340, 330)}
+    drawn = {"wide": Box(100, 100, 700, 500), "narrow": Box(250, 250, 450, 400)}
+    names = list(boxes)[::-1] if reverse else list(boxes)
+    pane.set_blocks(
+        [block(source=name, box=boxes[name]) for name in names],
+        drawn_boxes=[drawn[name] for name in names],
+    )
+    # The narrow block's text box, inside the wide block's drawn box.
+    assert plain(tooltip_at(pane, 320, 315)).startswith("narrow")
+    # Both drawn boxes, neither text box.
+    assert plain(tooltip_at(pane, 400, 380)).startswith("narrow")
+    assert plain(tooltip_at(pane, 600, 450)).startswith("wide")
+
+
+def test_text_box_beats_a_smaller_drawn_box(make_pane):
+    """The text box under the cursor wins even when another block's region is smaller."""
+    pane = make_pane()
+    pane.set_image(gray_image())
+    large = block(source="large", box=Box(100, 100, 700, 500))
+    small = block(source="small", box=Box(800, 600, 850, 650))
+    pane.set_blocks([large, small], drawn_boxes=[large.text_box, Box(300, 300, 400, 400)])
+    assert plain(tooltip_at(pane, 350, 350)).startswith("large")
+
+
+def test_outlines_follow_the_text_box_not_the_drawn_box(make_pane):
+    """One outline per skipped block, around its Japanese."""
+    pane = make_pane()
+    pane.set_image(gray_image())
+    pane.set_blocks([block(BlockStatus.FAILED)], drawn_boxes=[Box(100, 100, 400, 300)])
+    assert [item.rect() for item in outlines(pane)] == [QRectF(100, 100, 200, 100)]
 
 
 def test_elided_translation_is_in_hover_text(make_pane, qtbot):

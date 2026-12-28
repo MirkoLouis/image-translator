@@ -32,6 +32,7 @@ from image_translator.options import (
     ReaderModel,
     TranslatorModel,
 )
+from image_translator.overlay import RenderedOverlay
 from image_translator.pipeline import PipelineResult
 from image_translator.ui.image_pane import ImagePane, link_panes
 from image_translator.ui.log_panel import LogPanel
@@ -348,15 +349,15 @@ class MainWindow(QMainWindow):
         if self._job is not None:
             self._set_status(message)
 
-    def _show_result(self, number: int, result: PipelineResult, rendered: np.ndarray) -> None:
+    def _show_result(self, number: int, result: PipelineResult, rendered: RenderedOverlay) -> None:
         """Show the translation and what was found."""
         if number != self._job:
             return
         self._job = None
         # Emptied first, so that the new image takes over the view instead of refitting.
         self._translated.set_image(None)
-        self._translated.set_image(rendered)
-        self._translated.set_blocks(result.blocks)
+        self._translated.set_image(rendered.image)
+        self._translated.set_blocks(result.blocks, drawn_boxes=rendered.drawn_boxes)
         self._original.set_blocks(result.blocks, outline=False)
         self._set_status(_summary(result))
 

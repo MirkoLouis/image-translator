@@ -25,6 +25,7 @@ from image_translator.options import (
     ReaderModel,
     TranslatorModel,
 )
+from image_translator.overlay import RenderedOverlay
 from image_translator.pipeline import PipelineResult
 from image_translator.ui import main_window as main_window_module
 from image_translator.ui.image_pane import ImagePane
@@ -57,14 +58,21 @@ class FakeWorker(QObject):
         self.shutdowns += 1
         return True
 
-    def complete(self, blocks: list[TextBlock] | None = None, **result) -> np.ndarray:
-        """Finish the newest job and return what it rendered."""
+    def complete(
+        self,
+        blocks: list[TextBlock] | None = None,
+        drawn_boxes: tuple[Box | None, ...] | None = None,
+        **result,
+    ) -> np.ndarray:
+        """Finish the newest job and return the image it rendered."""
         image = self.jobs[-1][0]
         rendered = 255 - image
         outcome = PipelineResult(
             [block()] if blocks is None else blocks, result.pop("elapsed", 1.2), **result
         )
-        self.finished.emit(len(self.jobs), outcome, rendered)
+        if drawn_boxes is None:
+            drawn_boxes = (None,) * len(outcome.blocks)
+        self.finished.emit(len(self.jobs), outcome, RenderedOverlay(rendered, drawn_boxes))
         return rendered
 
 
@@ -368,6 +376,14 @@ def test_hover_is_on_both_panes_and_outlines_only_on_the_translated(window, work
     assert outlined(original(window)) == [False]
     assert outlined(translated(window)) == [True]
     assert regions(original(window))[0].toolTip() == regions(translated(window))[0].toolTip()
+
+
+def test_drawn_boxes_reach_the_translated_pane_only(window, worker):
+    """The English is hoverable where it was drawn, which the original does not have."""
+    load(window)
+    worker.complete(drawn_boxes=(Box(10, 10, 110, 90),))
+    assert [region.rect().right() for region in regions(original(window))] == [60]
+    assert sorted(region.rect().right() for region in regions(translated(window))) == [60, 110]
 
 
 def test_status_shows_blocks_time_and_skipped(window, worker):

@@ -1,7 +1,7 @@
 """A zoomable view of one image with hover text per block, and linking of two views."""
 
 import html
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from functools import partial
 
@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from image_translator.blocks import BlockStatus, TextBlock
+from image_translator.blocks import BlockStatus, Box, TextBlock
 from image_translator.overlay import to_canvas
 
 MIN_ZOOM = 0.1
@@ -27,6 +27,9 @@ WHEEL_NOTCH = 120
 OUTLINE_PX = 2
 # Saturated pink stands out on both light and dark images.
 OUTLINE_COLOR = QColor(255, 0, 144)
+# Hover layers above the image; a text box lies over every drawn box.
+_DRAWN_LAYER = 1
+_TEXT_LAYER = 2
 
 _OUTLINED = (BlockStatus.LOW_CONFIDENCE, BlockStatus.FAILED)
 _REASONS = {
@@ -88,11 +91,26 @@ class ImagePane(QGraphicsView):
             return
         self.fit()
 
-    def set_blocks(self, blocks: list[TextBlock], outline: bool = True) -> None:
-        """Replace the hover regions, optionally outlining blocks without a translation."""
+    def set_blocks(
+        self,
+        blocks: list[TextBlock],
+        outline: bool = True,
+        drawn_boxes: Sequence[Box | None] = (),
+    ) -> None:
+        """Replace the hover regions, optionally outlining blocks without a translation.
+
+        A block also responds in its drawn box, if this pane's image has its English there.
+        """
         for region in self._regions:
             self.scene().removeItem(region)
-        self._regions = [self._add_region(block, outline) for block in blocks]
+        self._regions = []
+        for block, drawn in zip(blocks, drawn_boxes or [None] * len(blocks), strict=True):
+            tooltip = _tooltip(block)
+            pen = _pen(block, outline)
+            self._regions.append(self._add_region(block.text_box, tooltip, _TEXT_LAYER, pen))
+            if drawn is not None:
+                no_pen = QPen(Qt.PenStyle.NoPen)
+                self._regions.append(self._add_region(drawn, tooltip, _DRAWN_LAYER, no_pen))
 
     def fit(self) -> None:
         """Show the whole image, and keep doing so when the pane is resized."""
@@ -198,18 +216,12 @@ class ImagePane(QGraphicsView):
             self.centerOn(source._to_scene(QRectF(source.viewport().rect()).center()))
         self._fitted = False
 
-    def _add_region(self, block: TextBlock, outline: bool) -> QGraphicsRectItem:
-        """Add the hover area over one block's text, above the image and apart from it."""
-        box = block.text_box
-        if outline and block.status in _OUTLINED:
-            pen = QPen(OUTLINE_COLOR, OUTLINE_PX)
-            # The width stays the same on screen at any zoom.
-            pen.setCosmetic(True)
-        else:
-            pen = QPen(Qt.PenStyle.NoPen)
+    def _add_region(self, box: Box, tooltip: str, layer: int, pen: QPen) -> QGraphicsRectItem:
+        """Add one hover area above the image and apart from it."""
         region = self.scene().addRect(QRectF(box.left, box.top, box.width, box.height), pen)
-        region.setZValue(1)
-        region.setToolTip(_tooltip(block))
+        # Within a layer the smaller area lies on top, so that it stays reachable.
+        region.setZValue(layer + 1 / (1 + box.width * box.height))
+        region.setToolTip(tooltip)
         return region
 
 
@@ -218,6 +230,16 @@ def link_panes(first: ImagePane, second: ImagePane) -> None:
     for source, target in ((first, second), (second, first)):
         source.view_changed.connect(partial(target._follow, source))
         target._partner = source
+
+
+def _pen(block: TextBlock, outline: bool) -> QPen:
+    """The outline of a block without a translation, or no line."""
+    if not outline or block.status not in _OUTLINED:
+        return QPen(Qt.PenStyle.NoPen)
+    pen = QPen(OUTLINE_COLOR, OUTLINE_PX)
+    # The width stays the same on screen at any zoom.
+    pen.setCosmetic(True)
+    return pen
 
 
 def _tooltip(block: TextBlock) -> str:

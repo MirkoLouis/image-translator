@@ -122,7 +122,7 @@ def _translate(
     try:
         image = load_image_file(source)
         result = create_pipeline().run(image, options)
-        rendered = render_overlay(image, result.blocks)
+        rendered = render_overlay(image, result.blocks).image
     except (ImageLoadError, ModelError) as error:
         print(error, file=sys.stderr)
         return 1

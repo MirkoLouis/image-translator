@@ -35,6 +35,15 @@ class FittedText:
     elided: bool
 
 
+# Compared by identity, as arrays have no single truth value.
+@dataclass(frozen=True, eq=False)
+class RenderedOverlay:
+    """The drawn image and, for each block given, the box holding its English or None."""
+
+    image: np.ndarray
+    drawn_boxes: tuple[Box | None, ...]
+
+
 def sample_background(image: np.ndarray, box: Box) -> Color:
     """Return the median color of the ring around a box, or of the box if it has no ring."""
     height, width = image.shape[:2]
@@ -82,8 +91,8 @@ def fit_text(
     return FittedText(_elide(text, grown), grown, MIN_FONT_PX, elided=True)
 
 
-def render_overlay(image: np.ndarray, blocks: list[TextBlock]) -> np.ndarray:
-    """Return a copy of the image with each translated block's English drawn over it."""
+def render_overlay(image: np.ndarray, blocks: list[TextBlock]) -> RenderedOverlay:
+    """Draw each translated block's English over a copy of the image."""
     _require_gui_application()
     start = time.perf_counter()
     height, width = image.shape[:2]
@@ -97,18 +106,18 @@ def render_overlay(image: np.ndarray, blocks: list[TextBlock]) -> np.ndarray:
     canvas = to_canvas(image)
     painter = QPainter(canvas)
     backgrounds = [_cover(painter, image, block.text_box) for block in drawable]
-    used_boxes: list[Box] = []
+    drawn_boxes: list[Box | None] = [None] * len(blocks)
     # A second pass, so that no cover can erase an earlier translation.
     for (number, block), background in zip(numbered, backgrounds, strict=True):
-        obstacles = _other_boxes(blocks, number) + used_boxes
+        obstacles = _other_boxes(blocks, number) + [box for box in drawn_boxes if box]
         fitted = fit_text(block.translation, block.layout_box, width, height, obstacles)
-        used_boxes.append(fitted.box)
+        drawn_boxes[number - 1] = fitted.box
         _log_fit(number, fitted, block.layout_box.clamped(width, height))
         _draw_text(painter, fitted, _text_color(background))
     painter.end()
     rendered = _to_array(canvas)
     _logger.info("Drew %d translations in %.2f s.", len(drawable), time.perf_counter() - start)
-    return rendered
+    return RenderedOverlay(rendered, tuple(drawn_boxes))
 
 
 def _log_fit(number: int, fitted: FittedText, layout_box: Box) -> None:

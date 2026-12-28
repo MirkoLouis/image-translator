@@ -109,8 +109,9 @@ def test_result_arrives_with_its_job_id(qtbot, make_worker, pipeline):
     finished_job, result, rendered = outcomes.finished[0]
     assert finished_job == job
     assert result.elapsed_seconds == 7.0
-    assert np.array_equal(rendered, image)
-    assert not np.shares_memory(rendered, image)
+    assert np.array_equal(rendered.image, image)
+    assert not np.shares_memory(rendered.image, image)
+    assert rendered.drawn_boxes == ()
     assert outcomes.failed == []
 
 
