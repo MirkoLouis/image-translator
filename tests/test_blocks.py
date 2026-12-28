@@ -66,3 +66,8 @@ def test_enum_members():
         "FAILED",
         "NOT_JAPANESE",
     ]
+
+
+def test_enclosing_box_rounds_outward():
+    """Fractional corners grow to whole pixels."""
+    assert Box.enclosing(10.6, 20.2, 50.1, 40.0) == Box(10, 20, 51, 40)

@@ -1,6 +1,5 @@
 """Read screenshots with RapidOCR and group the lines into paragraphs."""
 
-import math
 from typing import Literal
 
 import numpy as np
@@ -11,8 +10,7 @@ from image_translator import model_catalog
 from image_translator.blocks import Box, TextBlock
 from image_translator.model_store import ModelStore
 from image_translator.readers.grouping import TextLine, group_lines
-
-INTRA_OP_THREADS = 6
+from image_translator.readers.onnx_session import INTRA_OP_THREADS
 
 # Version, language, size and file; the v5 "ch" model also covers Japanese.
 _RECOGNIZERS = {
@@ -77,9 +75,7 @@ def _to_lines(
     for polygon, text, score in zip(polygons, texts, scores, strict=True):
         left, top = polygon.min(axis=0)
         right, bottom = polygon.max(axis=0)
-        box = Box(math.floor(left), math.floor(top), math.ceil(right), math.ceil(bottom)).clamped(
-            width, height
-        )
+        box = Box.enclosing(left, top, right, bottom).clamped(width, height)
         if not text.strip() or box.width <= 0 or box.height <= 0:
             continue
         lines.append(TextLine(box, text, float(score)))

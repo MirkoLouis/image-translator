@@ -1,5 +1,6 @@
 """Types shared by the readers, translators, pipeline and renderer."""
 
+import math
 from dataclasses import dataclass
 from enum import StrEnum, auto
 
@@ -29,6 +30,11 @@ class Box:
     top: int
     right: int
     bottom: int
+
+    @classmethod
+    def enclosing(cls, left: float, top: float, right: float, bottom: float) -> Box:
+        """Return the smallest pixel box holding fractional corners."""
+        return cls(math.floor(left), math.floor(top), math.ceil(right), math.ceil(bottom))
 
     @property
     def width(self) -> int:
