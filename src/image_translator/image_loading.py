@@ -62,10 +62,21 @@ def _decode(data: bytes) -> np.ndarray:
 def _to_rgb(image: Image.Image) -> Image.Image:
     """Convert to 8-bit RGB, compositing any transparency on white."""
     if image.mode.startswith("I;16"):
-        # convert() would clip every value above 255 to white.
-        image = Image.fromarray((np.asarray(image) >> 8).astype(np.uint8))
+        image = _to_eight_bit(image)
     if not image.has_transparency_data:
         return image.convert("RGB")
     foreground = image.convert("RGBA")
     background = Image.new("RGBA", foreground.size, "white")
     return Image.alpha_composite(background, foreground).convert("RGB")
+
+
+def _to_eight_bit(image: Image.Image) -> Image.Image:
+    """Scale 16-bit grayscale to 8 bits, turning the transparent key value white."""
+    # convert() would clip every value above 255 to white.
+    pixels = np.asarray(image)
+    shades = (pixels >> 8).astype(np.uint8)
+    # The key has 16 bits, so it has to be matched before the low byte is dropped.
+    key = image.info.get("transparency")
+    if key is not None:
+        shades[pixels == key] = 255
+    return Image.fromarray(shades)

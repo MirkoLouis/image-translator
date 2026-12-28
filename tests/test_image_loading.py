@@ -109,6 +109,16 @@ def test_sixteen_bit_grayscale_keeps_its_shades():
     assert load_image_bytes(data)[0, 0].tolist() == [64, 64, 64]
 
 
+def test_sixteen_bit_grayscale_keyed_transparency_becomes_white():
+    """Only the exact 16-bit key is transparent, not every value sharing its high byte."""
+    pixels = np.full((4, 4), 0x4000, dtype=np.uint16)
+    pixels[0, 1] = 0x4001
+    data = encode(Image.fromarray(pixels), transparency=0x4000)
+    loaded = load_image_bytes(data)
+    assert loaded[0, 0].tolist() == [255, 255, 255]
+    assert loaded[0, 1].tolist() == [64, 64, 64]
+
+
 @pytest.mark.parametrize("data", [b"", b"not an image", truncated_png, svg_bytes])
 def test_bad_data_raises_load_error(data):
     """Undecodable input raises the module's error."""
