@@ -429,7 +429,9 @@ def test_load_error_keeps_current_image(window, worker, tmp_path):
     broken = tmp_path / "broken.png"
     broken.write_bytes(b"not an image")
     window.load_path(broken)
-    assert status(window) == "The image is damaged or not a PNG, JPEG, WebP or BMP."
+    assert status(window) == (
+        "The image is damaged or not a PNG, JPEG, WebP or BMP. Done: 1 block, 1.2 s, 0 skipped"
+    )
     assert shown_shade(original(window)) == 100
     assert shown_shade(translated(window)) == 155
     assert len(worker.jobs) == 1

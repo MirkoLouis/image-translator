@@ -115,8 +115,9 @@ class MainWindow(QMainWindow):
         self._job: int | None = None
         # The translation of the current image and choices; None while there is none.
         self._result: np.ndarray | None = None
-        # Something about how the current image was loaded, shown with its job.
-        self._note = ""
+        # What the last paste, drop, load or save has to say, and what the job is doing.
+        self._message = ""
+        self._job_status = ""
         self._folder = ""
         self._readers = {kind: readers[0] for kind, readers in READERS_BY_TYPE.items()}
         # A zero interval combines all changes of one event-loop turn into one job.
@@ -150,7 +151,7 @@ class MainWindow(QMainWindow):
     def load_path(self, path: Path, note: str = "") -> bool:
         """Load an image file and translate it; a file that cannot be read changes nothing."""
         if not self._ready():
-            self._set_status(CHOOSE_MESSAGE)
+            self._show_message(CHOOSE_MESSAGE)
             return False
         image, identity = self._read_file(path)
         if image is None:
@@ -161,7 +162,7 @@ class MainWindow(QMainWindow):
     def load_array(self, image: np.ndarray, source_path: Path | None, note: str = "") -> None:
         """Show an RGB array as the original and translate it; do not change it afterwards."""
         if not self._ready():
-            self._set_status(CHOOSE_MESSAGE)
+            self._show_message(CHOOSE_MESSAGE)
             return
         identity = None if source_path is None else identity_of(source_path)
         self._show_original(image, source_path, identity, note)
@@ -174,7 +175,7 @@ class MainWindow(QMainWindow):
                 image = load_image_file(path, opened.append)
             except ImageLoadError as error:
                 _logger.error("Loading an image failed: %s", describe_error(error))
-                self._set_status(str(error))
+                self._show_message(str(error))
                 image = None
         # A file that was never opened can only be asked for by its path.
         return image, opened[0] if opened else identity_of(path)
@@ -190,7 +191,7 @@ class MainWindow(QMainWindow):
         self._image = image
         self._source_path = source_path
         self._source_identity = source_identity
-        self._note = note
+        self._message = note
         self._forget_result()
         # Cleared first, so that an old translation never stands beside the new original.
         self._translated.set_image(None)
@@ -224,7 +225,7 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
         if not self._ready():
-            self._set_status(CHOOSE_MESSAGE)
+            self._show_message(CHOOSE_MESSAGE)
             return
         found = find_input(data)
         if found is not None:
@@ -232,9 +233,10 @@ class MainWindow(QMainWindow):
             return
         if has_web_link(data):
             _logger.info("Drop: web link, not opened.")
-            self._set_status(WEB_LINK_MESSAGE)
+            self._show_message(WEB_LINK_MESSAGE)
             return
         _logger.info("Drop: no image.")
+        self._show_message("")
 
     def closeEvent(self, event: QCloseEvent) -> None:
         """Stop the worker and the log."""
@@ -255,7 +257,7 @@ class MainWindow(QMainWindow):
         self._language.setPlaceholderText("Select language")
         self._language.addItem("Japanese")
         self._language.setCurrentIndex(-1)
-        self._language.currentIndexChanged.connect(self._update_readiness)
+        self._language.currentIndexChanged.connect(self._change_language)
 
         self._open_button = _button("Open image")
         self._open_button.setEnabled(False)
@@ -295,8 +297,8 @@ class MainWindow(QMainWindow):
         self._device = _dropdown("Device")
         _fill(self._device, Device)
         self._reader.currentIndexChanged.connect(self._change_reader)
-        self._translator.currentIndexChanged.connect(self._schedule)
-        self._device.currentIndexChanged.connect(self._schedule)
+        self._translator.currentIndexChanged.connect(self._change_selection)
+        self._device.currentIndexChanged.connect(self._change_selection)
 
         row = QHBoxLayout()
         _add_labelled(row, "Reader:", self._reader)
@@ -391,6 +393,7 @@ class MainWindow(QMainWindow):
         """List the readers of the new type and select the one last used with it."""
         if not checked:
             return
+        self._show_message("")
         image_type = self._image_type()
         # Silenced, so that filling the list is not taken for the user's choice.
         self._reader.blockSignals(True)
@@ -405,7 +408,17 @@ class MainWindow(QMainWindow):
     def _change_reader(self) -> None:
         """Remember the reader for its type."""
         self._readers[self._image_type()] = ReaderModel(self._reader.currentData())
+        self._change_selection()
+
+    def _change_selection(self) -> None:
+        """Drop the last message, which a new choice leaves behind, and process again."""
+        self._show_message("")
         self._schedule()
+
+    def _change_language(self) -> None:
+        """Drop the last message and see whether input is possible now."""
+        self._show_message("")
+        self._update_readiness()
 
     def _update_readiness(self) -> None:
         """Enable input once both choices are made."""
@@ -414,7 +427,7 @@ class MainWindow(QMainWindow):
         self._paste_button.setEnabled(ready)
         if not ready or self._image is not None:
             return
-        self._set_status(OPEN_MESSAGE)
+        self._render_status()
         self._load_pending()
 
     def _load_pending(self) -> None:
@@ -454,7 +467,7 @@ class MainWindow(QMainWindow):
         found = find_input(QApplication.clipboard().mimeData())
         if found is None:
             _logger.info("Paste: no image.")
-            self._set_status(NO_IMAGE_MESSAGE)
+            self._show_message(NO_IMAGE_MESSAGE)
             return
         self._use_input(found, "Paste")
 
@@ -478,7 +491,7 @@ class MainWindow(QMainWindow):
                 image = decode_pixels(found)
             except ImageLoadError as error:
                 _logger.error("%s: rejected, %s", how, describe_error(error))
-                self._set_status(str(error))
+                self._show_message(str(error))
                 return
         _logger.info("%s: loaded %dx%d pixels.", how, image.shape[1], image.shape[0])
         # A file that could not be read is still the source, which Save must not overwrite.
@@ -494,7 +507,7 @@ class MainWindow(QMainWindow):
             return
         # No drop will follow, so the reason is given now.
         if web_link:
-            self._set_status(WEB_LINK_MESSAGE)
+            self._show_message(WEB_LINK_MESSAGE)
         event.ignore()
 
     def _save(self) -> None:
@@ -524,7 +537,7 @@ class MainWindow(QMainWindow):
         if target.suffix.lower() != PNG_SUFFIX:
             if target.suffix or not target.name:
                 _logger.info("Save: refused, the name does not end in %s.", PNG_SUFFIX)
-                self._set_status(NOT_PNG_MESSAGE)
+                self._show_message(NOT_PNG_MESSAGE)
                 return
             target = target.with_name(f"{target.name}{PNG_SUFFIX}")
             if not self._may_replace(target, source, identity):
@@ -541,12 +554,12 @@ class MainWindow(QMainWindow):
         """Say which file was written, without its folder."""
         self._folder = str(target.parent)
         _logger.info("Saved a %dx%d image.", image.shape[1], image.shape[0])
-        self._set_status(f"Saved {target.name}")
+        self._show_message(f"Saved {target.name}")
 
     def _report_failed_save(self, error: ExportError, advice: str = "") -> None:
         """Say why nothing was written."""
         _logger.error("Saving failed: %s", describe_error(error))
-        self._set_status(f"{error}{advice}")
+        self._show_message(f"{error}{advice}")
 
     def _may_replace(
         self, target: Path, source: Path | None, identity: FileIdentity | None
@@ -589,7 +602,6 @@ class MainWindow(QMainWindow):
         self._result = rendered.image
         self._allow_saving(True)
         self._set_job_status(_summary(result))
-        self._note = ""
 
     def _show_failure(self, number: int, message: str) -> None:
         """Remove any older translation and say what went wrong."""
@@ -599,7 +611,6 @@ class MainWindow(QMainWindow):
         self._translated.set_image(None)
         self._original.set_blocks([])
         self._set_job_status(message)
-        self._note = ""
 
     def _forget_result(self) -> None:
         """Nothing can be saved until a translation for the current choices arrives."""
@@ -611,13 +622,23 @@ class MainWindow(QMainWindow):
         self._save_button.setEnabled(allowed)
         self._save_as_button.setEnabled(allowed)
 
-    def _set_job_status(self, message: str) -> None:
-        """Show a message about the current job, after any note about its image."""
-        self._set_status(f"{self._note} {message}" if self._note else message)
+    def _set_job_status(self, status: str) -> None:
+        """Replace what is said about the current job."""
+        self._job_status = status
+        self._render_status()
 
-    def _set_status(self, message: str) -> None:
-        """Replace the status text."""
-        self._status.setText(message)
+    def _show_message(self, message: str) -> None:
+        """Replace what is said about the last action; it stays while the job reports."""
+        self._message = message
+        self._render_status()
+
+    def _render_status(self) -> None:
+        """Show the message before the job's status, or the next step when neither exists."""
+        parts = [part for part in (self._message, self._job_status) if part]
+        if len(parts) == 2 and not parts[0].endswith((".", "…")):
+            parts[0] += "."
+        prompt = OPEN_MESSAGE if self._ready() else CHOOSE_MESSAGE
+        self._status.setText(" ".join(parts) or prompt)
 
 
 @contextmanager

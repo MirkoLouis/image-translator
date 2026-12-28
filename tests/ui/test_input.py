@@ -19,7 +19,14 @@ from PySide6.QtGui import (
     QDropEvent,
     QImage,
 )
-from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QPushButton, QWidget
+from PySide6.QtWidgets import (
+    QApplication,
+    QComboBox,
+    QFileDialog,
+    QMessageBox,
+    QPushButton,
+    QWidget,
+)
 from test_image_loading import encode, png_header_only
 from test_main_window import (
     FakeWorker,
@@ -49,6 +56,10 @@ WEB_MESSAGE = "Web links are not opened. Copy the image itself and paste it."
 NO_IMAGE = "Clipboard has no image"
 CHOOSE = "Choose a type and a language to start."
 SEVERAL = "Only the first image was loaded."
+RUNNING = "Reading and translating…"
+DONE = "Done: 1 block, 1.2 s, 0 skipped"
+# The result of the block that `finished` reports, which was not translated.
+OUTLINED = "Done: 1 block, 1.2 s, 1 skipped"
 NOT_PNG = "Only PNG can be saved; use a name ending in .png."
 FILE_NAME = "secret-title-秘密"
 
@@ -248,7 +259,7 @@ def test_paste_without_image_shows_message(window, worker, clipboard, tmp_path, 
     elif content == "other file":
         data = mime(paths=[other])
     paste(window, clipboard, data)
-    assert status(window) == NO_IMAGE
+    assert status(window) == f"{NO_IMAGE}. {RUNNING}"
     assert shown_shade(original(window)) == 100
     assert len(worker.jobs) == 1
 
@@ -293,7 +304,7 @@ def test_pasted_image_over_limit_is_rejected(window, worker, clipboard, monkeypa
         paste(window, clipboard, mime(image=huge))
     else:
         drop(window, mime(image=huge))
-    assert status(window) == "The image has more than 50 megapixels."
+    assert status(window) == f"The image has more than 50 megapixels. {RUNNING}"
     assert shown_shade(original(window)) == 100
     assert len(worker.jobs) == 1
     assert QApplication.overrideCursor() is None
@@ -358,7 +369,7 @@ def test_drop_web_link_is_not_fetched(window, worker, monkeypatch):
     # Accepted so that the drop arrives, but not shown as a copy.
     assert event.isAccepted() and event.dropAction() == Qt.DropAction.LinkAction
     drop(window, data)
-    assert status(window) == WEB_MESSAGE
+    assert status(window) == f"{WEB_MESSAGE} {RUNNING}"
     assert shown_shade(original(window)) == 100
     assert len(worker.jobs) == 1
 
@@ -510,7 +521,7 @@ def test_saved_png_has_no_outlines_and_original_size(window, worker, dialog, tmp
     button(window, "Save").click()
     with Image.open(tmp_path / "out.png") as written:
         assert np.array_equal(np.asarray(written), rendered)
-    assert status(window) == "Saved out.png"
+    assert status(window) == f"Saved out.png. {OUTLINED}"
     assert str(tmp_path) not in status(window)
 
 
@@ -544,7 +555,7 @@ def test_save_refuses_other_extensions(window, worker, dialog, tmp_path, name):
     finished(window, worker)
     dialog.answer = str(tmp_path / name)
     button(window, "Save").click()
-    assert status(window) == NOT_PNG
+    assert status(window) == f"{NOT_PNG} {OUTLINED}"
     assert list(tmp_path.iterdir()) == []
 
 
@@ -766,7 +777,7 @@ def test_offered_image_over_limit_shows_the_limit(window, worker, clipboard, how
     """Also at a size that Qt itself would refuse to decode."""
     load(window)
     give(window, clipboard, how, OfferedData({"image/png": png_header_only(*size)}))
-    assert status(window) == "The image has more than 50 megapixels."
+    assert status(window) == f"The image has more than 50 megapixels. {RUNNING}"
     assert len(worker.jobs) == 1
 
 
@@ -801,7 +812,7 @@ def test_save_writes_beside_the_original_without_asking(
     button(window, "Save").click()
     with Image.open(tmp_path / "page_translated.png") as written:
         assert np.array_equal(np.asarray(written), rendered)
-    assert status(window) == "Saved page_translated.png"
+    assert status(window) == f"Saved page_translated.png. {OUTLINED}"
     assert source.read_bytes() == before
     assert dialog.calls == [] and len(questions) == 1
     assert "_translated" in button(window, "Save").toolTip()
@@ -813,10 +824,10 @@ def test_saving_twice_keeps_both_and_old_files(window, worker, dialog, questions
     (tmp_path / "page_translated.png").write_bytes(b"old")
     finished(window, worker, source)
     button(window, "Save").click()
-    assert status(window) == "Saved page_translated (2).png"
+    assert status(window) == f"Saved page_translated (2).png. {OUTLINED}"
     second = (tmp_path / "page_translated (2).png").read_bytes()
     button(window, "Save").click()
-    assert status(window) == "Saved page_translated (3).png"
+    assert status(window) == f"Saved page_translated (3).png. {OUTLINED}"
     assert (tmp_path / "page_translated.png").read_bytes() == b"old"
     assert (tmp_path / "page_translated (2).png").read_bytes() == second
     assert len(list(tmp_path.iterdir())) == 4
@@ -862,3 +873,78 @@ def test_save_without_a_file_asks_where(window, worker, clipboard, dialog, tmp_p
     button(window, "Save").click()
     assert [start for start, _ in dialog.calls] == ["translated.png"]
     assert (tmp_path / "out.png").exists()
+
+
+def test_message_stays_through_progress_and_result(window, worker, clipboard):
+    """A message about a paste is not replaced by the job that was already running."""
+    load(window)
+    paste(window, clipboard, QMimeData())
+    worker.progress.emit("Drawing the translation…")
+    assert status(window) == f"{NO_IMAGE}. Drawing the translation…"
+    worker.complete()
+    assert status(window) == f"{NO_IMAGE}. {DONE}"
+
+
+def test_load_error_stays_beside_the_running_job(window, worker, tmp_path):
+    """A file that cannot be read is still reported after the earlier job finishes."""
+    load(window)
+    broken = tmp_path / "broken.png"
+    broken.write_bytes(b"no")
+    drop(window, mime(paths=[broken]))
+    worker.complete()
+    assert status(window) == f"The image is damaged or not a PNG, JPEG, WebP or BMP. {DONE}"
+
+
+def test_message_stays_through_a_failure(window, worker, clipboard):
+    """Also a failed job leaves the message of the last action in place."""
+    load(window)
+    paste(window, clipboard, mime(links=[WEB_LINK]))
+    worker.failed.emit(1, "Broken.")
+    assert status(window) == f"{NO_IMAGE}. Broken."
+
+
+@pytest.mark.parametrize(
+    "action", ["paste", "drop", "open", "save", "type", "reader", "translator"]
+)
+def test_message_goes_with_the_next_action(
+    qtbot, window, worker, clipboard, monkeypatch, tmp_path, action
+):
+    """A new action or selection makes the old message stale."""
+    load(window)
+    worker.complete()
+    paste(window, clipboard, QMimeData())
+    assert NO_IMAGE in status(window)
+    if action == "paste":
+        paste(window, clipboard, mime(image=picture()))
+    elif action == "drop":
+        drop(window, mime(image=picture()))
+    elif action == "open":
+        chosen = str(image_file(tmp_path))
+        monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *arguments: (chosen, ""))
+        button(window, "Open image").click()
+    elif action == "save":
+        button(window, "Save as…").click()
+        assert NO_IMAGE in status(window), "a cancelled dialog saves nothing"
+        dialog_answer(monkeypatch, tmp_path / "out.png")
+        button(window, "Save as…").click()
+    elif action == "type":
+        choose(window, ImageType.MANGA)
+    elif action == "reader":
+        widget(window, QComboBox, "Reader").setCurrentIndex(1)
+    else:
+        pick(window, "Translator", TranslatorModel.OPUS)
+    assert NO_IMAGE not in status(window)
+
+
+def dialog_answer(monkeypatch, target: Path) -> None:
+    """Make the save dialog choose a file."""
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *arguments: (str(target), ""))
+
+
+def test_message_without_an_image_stands_alone(window, clipboard):
+    """With no job there is nothing to add, and a selection brings the prompt back."""
+    choose(window)
+    paste(window, clipboard, QMimeData())
+    assert status(window) == NO_IMAGE
+    pick(window, "Translator", TranslatorModel.OPUS)
+    assert status(window) == "Open an image to translate."
