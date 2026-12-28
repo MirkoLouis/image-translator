@@ -170,6 +170,12 @@ the choices stay available in the app instead of being fixed after the benchmark
   libraries and takes 0.14 s per image, and LFM2 is a CPU build. The GPU packages take about
   2.4 GB and are a separate, optional install. If GPU is chosen and can't be used, the app reads
   on the CPU and says why.
+
+  **One environment since 2026-12-29** (replaces "separate, optional install"): the GPU package
+  of ONNX Runtime, with its CUDA libraries, is a normal dependency, so `uv run image-translator`
+  is the only start command and choosing GPU needs no extra flags. The cost is about 2.5 GB more
+  disk on every install, also where no NVIDIA GPU exists. The package includes the CPU provider;
+  with CPU selected no CUDA library is loaded, and import and CPU read times did not change.
 - **Log panel.** A panel in the window, hidden until "Show log" is pressed, lists every step:
   image size and format, models and load times, device in use, blocks found with position,
   confidence and status, translation time, drawing details, and errors. Blocks appear by number.

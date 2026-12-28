@@ -516,7 +516,7 @@ def test_broken_word_uses_the_largest_size_that_fits():
 
 **Interfaces (produces):** `prepare_gpu() -> str | None`, returning `None` when CUDA is ready, else the reason in plain words; `PipelineResult.device: Device` and `PipelineResult.device_note: str`
 
-- `onnxruntime` and `onnxruntime-gpu[cuda,cudnn]==1.32.0` can't be installed together. Move them to conflicting dependency groups `cpu` (default) and `gpu`. The GPU environment is separate, chosen with `UV_PROJECT_ENVIRONMENT=.venv-gpu`, so the CPU one is never changed.
+- `onnxruntime` and `onnxruntime-gpu[cuda,cudnn]==1.32.0` can't be installed together. Move them to conflicting dependency groups `cpu` (default) and `gpu`. The GPU environment is separate, chosen with `UV_PROJECT_ENVIRONMENT=.venv-gpu`, so the CPU one is never changed. (Replaced on 2026-12-29: `onnxruntime-gpu` is now a normal dependency in one environment; see Amendment 1 of the spec.)
 - Look for the driver in the normal library path first, then in `/run/host/run/opengl-driver/lib` and `/run/opengl-driver/lib`.
 - After loading a reader for the GPU, check every session's active providers. If CUDA isn't active, or a run fails on the GPU, read on the CPU and fill in `device_note`.
 

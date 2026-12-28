@@ -7,6 +7,10 @@ dependencies = [
     "ctranslate2==4.9.5",
     "llama-cpp-python==0.3.38",
     "numpy==2.5.5",
+    # One package for CPU and GPU: it has the CPU provider too, and plain onnxruntime
+    # would install the same module over it. The extras bring the CUDA libraries, about
+    # 2.5 GB, so that choosing GPU in the window needs no other environment.
+    "onnxruntime-gpu[cuda,cudnn]==1.32.0",
     "pillow==13.0.0",
     "pyside6-essentials==6.12.1",
     "rapidocr==3.10.1",
@@ -26,17 +30,10 @@ pythonpath = ["benchmarks"]
 addopts = "--basetemp=.pytest_tmp"
 markers = [
     "models: needs the downloaded models; fails when they are missing",
-    "gpu: needs a working NVIDIA GPU and the gpu group; runs only when -m names it",
+    "gpu: needs a working NVIDIA GPU; runs only when -m names it",
 ]
 
 [dependency-groups]
-# The two ONNX Runtime packages install the same module, so only one can be present.
-cpu = [
-    "onnxruntime==1.32.0",
-]
-gpu = [
-    "onnxruntime-gpu[cuda,cudnn]==1.32.0",
-]
 dev = [
     "psutil==7.2.2",
     "pytest==9.2.0",
@@ -44,10 +41,6 @@ dev = [
     "pytest-xdist>=3.9.0",
     "ruff>=0.17.8",
 ]
-
-[tool.uv]
-default-groups = ["cpu", "dev"]
-conflicts = [[{ group = "cpu" }, { group = "gpu" }]]
 
 [tool.ruff]
 line-length = 100
