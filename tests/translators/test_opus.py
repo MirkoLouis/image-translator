@@ -117,6 +117,15 @@ def test_empty_engine_output_becomes_none(monkeypatch, tmp_path, reply):
     assert translator.translate(["一。二。", "三。"]) == [None, "<三。>"]
 
 
+@pytest.mark.parametrize(("length", "cut_off"), [(255, False), (256, True)])
+def test_output_reaching_the_length_limit_becomes_none(monkeypatch, tmp_path, length, cut_off):
+    """A cut-off sentence fails its whole block and leaves the others alone."""
+    translator, _, _ = _translator(monkeypatch, tmp_path, {"二。": "a" * length})
+    first, second = translator.translate(["一。二。", "三。"])
+    assert first == (None if cut_off else f"<一。> {'a' * length}")
+    assert second == "<三。>"
+
+
 @pytest.mark.parametrize("texts", [[], ["", " \n "]])
 def test_nothing_to_translate_skips_the_engine(monkeypatch, tmp_path, texts):
     """No sentences means no engine call."""
@@ -156,3 +165,11 @@ def test_opus_translates():
     """The real model translates a simple sentence."""
     translator = OpusTranslator(ModelStore(allow_download=False))
     assert "nice day" in translator.translate(["今日はいい天気ですね。"])[0].lower()
+
+
+@pytest.mark.models
+def test_opus_output_at_the_limit_has_exactly_that_many_pieces(monkeypatch):
+    """The real engine reports a cut-off reply by filling the length limit."""
+    translator = OpusTranslator(ModelStore(allow_download=False))
+    monkeypatch.setattr(opus, "MAX_DECODING_LENGTH", 3)
+    assert translator.translate(["今日はいい天気ですね。"]) == [None]

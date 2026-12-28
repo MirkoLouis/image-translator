@@ -37,7 +37,7 @@ class OpusTranslator:
         )
 
     def translate(self, texts: list[str]) -> list[str | None]:
-        """Translate each text; None if it is blank or any of its sentences fails."""
+        """Translate each text; None if it is blank or any sentence fails or is cut off."""
         grouped = [split_sentences(text) for text in texts]
         translated = iter(self._translate_sentences([s for group in grouped for s in group]))
         return [_join([next(translated) for _ in group]) for group in grouped]
@@ -51,7 +51,14 @@ class OpusTranslator:
             results = self._engine.translate_batch(
                 batch, beam_size=BEAM_SIZE, max_decoding_length=MAX_DECODING_LENGTH
             )
-        return [self._target.decode(result.hypotheses[0]).strip() for result in results]
+        return [self._decode(result.hypotheses[0]) for result in results]
+
+    def _decode(self, pieces: list[str]) -> str:
+        """The sentence in English, or nothing if the output was cut off."""
+        # A reply that fills the limit would read as a complete translation.
+        if len(pieces) >= MAX_DECODING_LENGTH:
+            return ""
+        return self._target.decode(pieces).strip()
 
     @contextmanager
     def _gpu_errors(self) -> Iterator[None]:
