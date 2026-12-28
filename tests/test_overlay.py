@@ -1,0 +1,250 @@
+"""Tests for the overlay renderer."""
+
+from concurrent.futures import ThreadPoolExecutor
+
+import numpy as np
+import pytest
+from PySide6.QtGui import QGuiApplication
+
+from image_translator.blocks import BlockStatus, Box, TextBlock
+from image_translator.overlay import fit_text, render_overlay, sample_background
+
+WHITE = (255, 255, 255)
+BLACK = (0, 0, 0)
+NAVY = (0, 0, 128)
+YELLOW = (255, 220, 0)
+LONG_TEXT = "The quick brown fox jumps over the lazy dog and keeps running until nightfall " * 4
+
+
+def solid(width: int, height: int, color: tuple[int, int, int] = WHITE) -> np.ndarray:
+    """Build a one-color RGB image."""
+    return np.full((height, width, 3), color, dtype=np.uint8)
+
+
+def block(
+    box: Box,
+    translation: str = "Hello",
+    status: BlockStatus = BlockStatus.TRANSLATED,
+    layout_box: Box | None = None,
+) -> TextBlock:
+    """Build a processed block; the English goes in box unless layout_box is given."""
+    return TextBlock(box, layout_box or box, "こんにちは", 0.9, translation, status)
+
+
+def region(image: np.ndarray, box: Box) -> np.ndarray:
+    """Return the pixels inside a box."""
+    return image[box.top : box.bottom, box.left : box.right]
+
+
+def outside_unchanged(before: np.ndarray, after: np.ndarray, box: Box) -> bool:
+    """Report whether every pixel outside the box is the same in both images."""
+    difference = np.any(before != after, axis=2)
+    difference[box.top : box.bottom, box.left : box.right] = False
+    return not difference.any()
+
+
+def test_input_image_is_not_modified(qapp):
+    """Rendering returns a new array and leaves the source as it was."""
+    image = solid(200, 80)
+    original = image.copy()
+    result = render_overlay(image, [block(Box(20, 20, 180, 60))])
+    assert np.array_equal(image, original)
+    assert not np.shares_memory(result, image)
+    assert result.shape == image.shape and result.dtype == np.uint8
+    assert not np.array_equal(result, original)
+
+
+def test_background_ignores_text_color():
+    """Black text on a yellow box gives yellow."""
+    image = solid(100, 60, YELLOW)
+    image[20:40, 20:80] = BLACK
+    assert sample_background(image, Box(20, 20, 80, 40)) == YELLOW
+
+
+def test_background_at_image_corner():
+    """A ring clipped by the image edge still gives the surrounding color."""
+    image = solid(100, 60, YELLOW)
+    image[0:20, 0:30] = BLACK
+    assert sample_background(image, Box(0, 0, 30, 20)) == YELLOW
+
+
+def test_background_of_whole_image_box_samples_the_box():
+    """With no ring inside the image, the box itself is sampled."""
+    assert sample_background(solid(40, 20, NAVY), Box(0, 0, 40, 20)) == NAVY
+
+
+def test_only_translated_blocks_change_pixels(qapp):
+    """Low-confidence, failed, non-Japanese and pending blocks are left alone."""
+    image = solid(200, 100, YELLOW)
+    image[20:40, 20:80] = BLACK
+    skipped = [
+        block(Box(20, 20, 80, 40), status=status)
+        for status in BlockStatus
+        if status is not BlockStatus.TRANSLATED
+    ]
+    assert np.array_equal(render_overlay(image, skipped), image)
+    translated = render_overlay(image, [block(Box(20, 20, 80, 40))])
+    assert not np.array_equal(translated, image)
+    assert outside_unchanged(image, translated, Box(20, 20, 80, 40))
+
+
+@pytest.mark.parametrize("translation", ["", "  \n "])
+def test_blank_translation_is_skipped(qapp, translation):
+    """A block with nothing to write keeps its original text."""
+    image = solid(100, 60)
+    image[20:40, 20:80] = BLACK
+    result = render_overlay(image, [block(Box(20, 20, 80, 40), translation)])
+    assert np.array_equal(result, image)
+
+
+@pytest.mark.parametrize("box", [Box(20, 20, 20, 40), Box(20, 20, 80, 20), Box(200, 0, 260, 20)])
+def test_box_without_area_is_skipped(qapp, box):
+    """Empty and fully outside boxes draw nothing."""
+    image = solid(100, 60)
+    assert np.array_equal(render_overlay(image, [block(box)]), image)
+
+
+@pytest.mark.parametrize(("background", "ink"), [(NAVY, WHITE), (WHITE, BLACK)])
+def test_text_color_contrasts(qapp, background, ink):
+    """Dark backgrounds get white text and light ones black text."""
+    box = Box(20, 20, 180, 60)
+    result = region(render_overlay(solid(200, 80, background), [block(box)]), box)
+    assert np.all(result == ink, axis=2).any()
+    # Antialiased edges are blends, so no channel may leave the background-to-ink range.
+    low, high = np.minimum(background, ink), np.maximum(background, ink)
+    assert np.all((result >= low) & (result <= high))
+
+
+def test_text_is_centered(qapp):
+    """Ink sits in the middle of the box on both axes."""
+    box = Box(20, 20, 320, 120)
+    result = render_overlay(solid(340, 140), [block(box, "HOME")])
+    rows, columns = np.nonzero(np.any(result != 255, axis=2))
+    assert abs((columns.min() + columns.max() + 1) / 2 - 170) <= 3
+    assert abs((rows.min() + rows.max() + 1) / 2 - 70) <= 4
+
+
+def test_later_cover_does_not_erase_earlier_translation(qapp):
+    """Every box is covered before any text is drawn."""
+    first = block(Box(10, 10, 110, 40))
+    second = block(Box(10, 10, 110, 40), layout_box=Box(10, 60, 110, 90))
+    image = solid(120, 100)
+    alone = render_overlay(image, [first])
+    together = render_overlay(image, [first, second])
+    assert np.array_equal(region(together, first.layout_box), region(alone, first.layout_box))
+
+
+def test_short_text_is_not_elided(qapp):
+    """Text that fits is kept whole in the given box."""
+    box = Box(10, 10, 110, 50)
+    fitted = fit_text("OK", box, 200, 100)
+    assert (fitted.text, fitted.box, fitted.elided) == ("OK", box, False)
+
+
+def test_one_line_fits_small_screenshot_box(qapp):
+    """A one-line sentence in a 300x24 box stays readable and whole."""
+    box = Box(10, 10, 310, 34)
+    text = "Do you want to save your game?"
+    fitted = fit_text(text, box, 400, 100)
+    assert (fitted.text, fitted.box, fitted.elided) == (text, box, False)
+    assert fitted.font_px >= 14
+    result = render_overlay(solid(400, 100), [block(box, text)])
+    rows = np.nonzero(np.any(result != 255, axis=2))[0]
+    assert box.top < rows.min() and rows.max() < box.bottom - 1
+
+
+def test_font_shrinks_before_box_grows(qapp):
+    """A smaller font is preferred over a larger box."""
+    box = Box(50, 50, 250, 150)
+    text = "Press the button to continue your adventure through the old forest."
+    fitted = fit_text(text, box, 400, 300)
+    assert 10 < fitted.font_px < 48
+    assert (fitted.box, fitted.elided) == (box, False)
+
+
+def test_long_word_wraps_inside_narrow_box(qapp):
+    """A word wider than the box is broken, and no ink leaves the box."""
+    box = Box(80, 30, 120, 230)
+    fitted = fit_text("Congratulations", box, 200, 260)
+    assert (fitted.text, fitted.box, fitted.font_px, fitted.elided) == (
+        "Congratulations",
+        box,
+        10,
+        False,
+    )
+    image = solid(200, 260)
+    result = render_overlay(image, [block(box, "Congratulations")])
+    assert outside_unchanged(image, result, box)
+    rows = np.nonzero(np.any(result != 255, axis=2))[0]
+    assert rows.max() - rows.min() > fitted.font_px  # more than one line
+
+
+def test_word_that_fits_at_a_smaller_size_is_not_broken(qapp):
+    """The font shrinks to keep a word whole even when the box is tall."""
+    box = Box(0, 0, 100, 300)
+    result = render_overlay(solid(100, 300), [block(box, "Congratulations")])
+    rows = np.nonzero(np.any(result != 255, axis=2))[0]
+    fitted = fit_text("Congratulations", box, 100, 300)
+    assert 10 <= fitted.font_px < 20
+    assert rows.max() - rows.min() < 2 * fitted.font_px
+
+
+def test_overlong_text_is_elided_at_minimum_size(qapp):
+    """Text too long even for the grown box ends with an ellipsis."""
+    fitted = fit_text(LONG_TEXT, Box(20, 20, 80, 40), 200, 100)
+    assert fitted.elided and fitted.font_px == 10 and fitted.text.endswith("…")
+
+
+def test_eliding_cuts_at_a_word_boundary(qapp):
+    """The kept text is a run of whole words from the start."""
+    fitted = fit_text(LONG_TEXT, Box(20, 20, 140, 60), 300, 100)
+    kept = fitted.text.removesuffix("…").split()
+    assert len(kept) > 1
+    assert kept == LONG_TEXT.split()[: len(kept)]
+
+
+def test_eliding_a_single_huge_word_cuts_inside_it(qapp):
+    """With no word boundary available, the word itself is shortened."""
+    word = "a" * 500
+    fitted = fit_text(word, Box(20, 20, 80, 40), 200, 100)
+    assert fitted.elided and fitted.text.endswith("…")
+    assert 1 < len(fitted.text) < len(word)
+
+
+def test_grown_box_stays_inside_image(qapp):
+    """Growth is at most 1.5x per side and never leaves the image."""
+    box = Box(0, 0, 60, 20)
+    fitted = fit_text(LONG_TEXT, box, 100, 40)
+    assert fitted.box != box
+    assert fitted.box.left >= 0 and fitted.box.top >= 0
+    assert fitted.box.right <= 100 and fitted.box.bottom <= 40
+    assert fitted.box.width <= 90 and fitted.box.height <= 30
+
+
+def test_area_gained_by_growing_is_not_covered(qapp):
+    """Only text_box is filled; the grown area keeps its pixels unless text lands there."""
+    image = solid(200, 100)
+    image[36:38, 70:130] = BLACK
+    box = Box(70, 40, 130, 60)
+    fitted = fit_text(LONG_TEXT, box, 200, 100)
+    assert fitted.box.top <= 36
+    result = render_overlay(image, [block(box, LONG_TEXT)])
+    assert np.all(result[36, 70:130] == BLACK)
+
+
+def test_renders_on_a_worker_thread(qapp):
+    """The renderer gives the same image off the GUI thread."""
+    image = solid(200, 80, NAVY)
+    blocks = [block(Box(20, 20, 180, 60))]
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        threaded = pool.submit(render_overlay, image, blocks).result()
+    assert np.array_equal(threaded, render_overlay(image, blocks))
+
+
+def test_missing_gui_application_is_reported(monkeypatch):
+    """Without a QGuiApplication the caller gets an error instead of a crash."""
+    monkeypatch.setattr(QGuiApplication, "instance", staticmethod(lambda: None))
+    with pytest.raises(RuntimeError, match="QGuiApplication"):
+        render_overlay(solid(100, 60), [block(Box(20, 20, 80, 40))])
+    with pytest.raises(RuntimeError, match="QGuiApplication"):
+        fit_text("Hello", Box(0, 0, 100, 40), 100, 40)
