@@ -91,6 +91,19 @@ def test_two_texts_in_one_bubble_keep_their_own_boxes():
     assert pairs == [(first, first), (second, second)]
 
 
+def test_inset_bubble_overlapping_other_text_is_not_used():
+    """Text partly inside the bubble would be drawn over, so the contained text stays put."""
+    inside, partly = Box(130, 130, 200, 350), Box(250, 150, 350, 350)
+    pairs = pair_text_with_bubbles(
+        [
+            Detection("bubble", Box(100, 100, 300, 400), 0.9),
+            Detection("bubble_text", inside, 0.9),
+            Detection("free_text", partly, 0.8),
+        ]
+    )
+    assert pairs == [(inside, inside), (partly, partly)]
+
+
 class _FakeDetector:
     """Returns the detections set on the class."""
 

@@ -98,3 +98,41 @@ def test_zero_height_line_stays_alone():
         ]
     )
     assert [block.source_text for block in blocks] == ["文", "線"]
+
+
+def _assert_blocks(lines, expected):
+    """Every input order must give exactly these block texts."""
+    for order in permutations(lines):
+        assert [block.source_text for block in group_lines(list(order))] == expected
+
+
+def _columns(top):
+    """Two columns of two lines each, 200 pixels apart, starting at the given height."""
+    return [
+        TextLine(Box(0, top, 200, top + 30), "a1", 0.9),
+        TextLine(Box(0, top + 40, 200, top + 70), "a2", 0.9),
+        TextLine(Box(400, top, 600, top + 30), "b1", 0.9),
+        TextLine(Box(400, top + 40, 600, top + 70), "b2", 0.9),
+    ]
+
+
+def test_a_wide_header_does_not_bridge_two_columns():
+    """The header and each column are separate blocks."""
+    header = TextLine(Box(0, 0, 600, 30), "H", 0.9)
+    _assert_blocks([header, *_columns(40)], ["H", "a1a2", "b1b2"])
+
+
+def test_a_wide_footer_does_not_bridge_two_columns():
+    """The mirrored layout splits the same way."""
+    footer = TextLine(Box(0, 80, 600, 110), "F", 0.9)
+    _assert_blocks([footer, *_columns(0)], ["a1a2", "b1b2", "F"])
+
+
+def test_header_still_joins_a_row_split_into_close_fragments():
+    """Fragments no further apart than a line height are one row, not two columns."""
+    lines = [
+        TextLine(Box(0, 0, 600, 30), "H", 0.9),
+        TextLine(Box(0, 40, 290, 70), "a", 0.9),
+        TextLine(Box(320, 40, 600, 70), "b", 0.9),
+    ]
+    _assert_blocks(lines, ["Hab"])

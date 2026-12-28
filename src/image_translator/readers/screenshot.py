@@ -1,5 +1,6 @@
 """Read screenshots with RapidOCR and group the lines into paragraphs."""
 
+import math
 from typing import Literal
 
 import numpy as np
@@ -19,6 +20,10 @@ _RECOGNIZERS = {
     "v6": (OCRVersion.PPOCRV6, "japan", ModelType.SMALL, model_catalog.OCR_REC_V6),
 }
 
+# RapidOCR shrinks longer images to this side length, rounding the short side to a multiple of 32.
+_ENGINE_MAX_SIDE = 2000
+_MIN_SHRUNK_SIDE = 32
+
 
 class ScreenshotReader:
     """Reader for horizontal text in screenshots."""
@@ -28,9 +33,16 @@ class ScreenshotReader:
         store: ModelStore,
         recognizer: Literal["v4", "v5", "v6"] = "v4",
         providers: list[str] | None = None,
+        max_detection_side: int | None = None,
     ) -> None:
         """Load the detector and the chosen recognizer, on CPU unless CUDA is listed."""
         version, language, model_type, recognizer_file = _RECOGNIZERS[recognizer]
+        detector_limit = {}
+        if max_detection_side is not None:
+            detector_limit = {
+                "Det.limit_type": "max",
+                "Det.limit_side_len": max_detection_side,
+            }
         self._engine = RapidOCR(
             params={
                 "Global.use_cls": False,
@@ -47,6 +59,7 @@ class ScreenshotReader:
                 "Rec.lang_type": language,
                 "Rec.model_type": model_type,
                 "Rec.model_path": str(store.ensure(recognizer_file)),
+                **detector_limit,
             }
         )
         # RapidOCR 3.10.1 has no public way to load before the first image.
@@ -55,12 +68,27 @@ class ScreenshotReader:
 
     def read(self, image: np.ndarray) -> list[TextBlock]:
         """Return the paragraphs of text in an RGB image."""
-        result = self._engine(np.ascontiguousarray(image[:, :, ::-1]))
+        padded = _pad_thin(image)
+        result = self._engine(np.ascontiguousarray(padded[:, :, ::-1]))
         if result.boxes is None:
             return []
         height, width = image.shape[:2]
         lines = _to_lines(result.boxes, result.txts, result.scores, width, height)
         return group_lines(lines)
+
+
+def _pad_thin(image: np.ndarray) -> np.ndarray:
+    """Widen a very thin image so that the engine's shrink cannot round its short side to zero."""
+    height, width = image.shape[:2]
+    long_side = max(height, width)
+    if long_side <= _ENGINE_MAX_SIDE:
+        return image
+    minimum = math.ceil(_MIN_SHRUNK_SIDE * long_side / _ENGINE_MAX_SIDE)
+    bottom, right = max(minimum - height, 0), max(minimum - width, 0)
+    if not bottom and not right:
+        return image
+    # Only the far edges grow, so box coordinates stay those of the original image.
+    return np.pad(image, ((0, bottom), (0, right), (0, 0)), mode="edge")
 
 
 def _to_lines(

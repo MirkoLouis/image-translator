@@ -1,6 +1,7 @@
 """Merge neighbouring text lines into paragraphs for the translator."""
 
 from dataclasses import dataclass
+from itertools import combinations
 
 from image_translator.blocks import Box, TextBlock
 
@@ -21,13 +22,53 @@ class TextLine:
 
 def group_lines(lines: list[TextLine]) -> list[TextBlock]:
     """Return one block per paragraph, ordered top to bottom then left to right."""
-    paragraphs: list[list[TextLine]] = []
-    for line in lines:
+    links = _links(lines)
+    paragraphs: list[set[int]] = []
+    for index, linked in enumerate(links):
         # A line can bridge paragraphs that were separate until it arrived.
-        joined = [p for p in paragraphs if any(_belong_together(line, other) for other in p)]
-        paragraphs = [p for p in paragraphs if p not in joined]
-        paragraphs.append([line, *(other for p in joined for other in p)])
-    return sorted((_to_block(p) for p in paragraphs), key=_block_order)
+        joined = [p for p in paragraphs if p & linked]
+        paragraphs = [p for p in paragraphs if not p & linked]
+        paragraphs.append({index}.union(*joined))
+    blocks = (_to_block([lines[index] for index in p]) for p in paragraphs)
+    return sorted(blocks, key=_block_order)
+
+
+def _links(lines: list[TextLine]) -> list[set[int]]:
+    """For each line, the indices of the lines it may share a paragraph with."""
+    links = [
+        {j for j, other in enumerate(lines) if j != i and _belong_together(line, other)}
+        for i, line in enumerate(lines)
+    ]
+    bridges = [
+        (i, j)
+        for i, line in enumerate(lines)
+        for side in _sides(line, [(j, lines[j]) for j in links[i]])
+        if _spans_columns([other for _, other in side])
+        for j, _ in side
+    ]
+    for i, j in bridges:
+        links[i].discard(j)
+        links[j].discard(i)
+    return links
+
+
+def _sides(
+    line: TextLine, neighbours: list[tuple[int, TextLine]]
+) -> tuple[list[tuple[int, TextLine]], list[tuple[int, TextLine]]]:
+    """Split neighbours into those above the line's middle and those below it."""
+    middle = line.box.top + line.box.bottom
+    above = [(j, other) for j, other in neighbours if other.box.top + other.box.bottom < middle]
+    below = [(j, other) for j, other in neighbours if other.box.top + other.box.bottom > middle]
+    return above, below
+
+
+def _spans_columns(neighbours: list[TextLine]) -> bool:
+    """Whether any two lines lie side by side, further apart than a line is high."""
+    return any(
+        max(a.box.left, b.box.left) - min(a.box.right, b.box.right)
+        > min(a.box.height, b.box.height)
+        for a, b in combinations(neighbours, 2)
+    )
 
 
 def _belong_together(first: TextLine, second: TextLine) -> bool:

@@ -51,9 +51,19 @@ def pair_text_with_bubbles(detections: list[Detection]) -> list[tuple[Box, Box]]
     containing = [_smallest_containing(text, bubbles) for text in texts]
     return [
         # A shared bubble would put the translations on top of each other.
-        (text, text if bubble is None or containing.count(bubble) > 1 else _inset(bubble))
+        (text, _layout_box(text, None if containing.count(bubble) > 1 else bubble, texts))
         for text, bubble in zip(texts, containing, strict=True)
     ]
+
+
+def _layout_box(text: Box, bubble: Box | None, texts: list[Box]) -> Box:
+    """The inset bubble, or the text's own box if there is none or it would cover other text."""
+    if bubble is None:
+        return text
+    inset = _inset(bubble)
+    if any(other != text and inset.overlap_ratio(other) > 0 for other in texts):
+        return text
+    return inset
 
 
 def _without_duplicates(texts: list[Detection]) -> list[Box]:

@@ -1,6 +1,7 @@
 """Tests for the screenshot reader."""
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -122,6 +123,49 @@ def test_engine_receives_bgr_once_loaded(engines):
     assert engine.image[0, 0].tolist() == [0, 0, 200]
 
 
+@pytest.mark.parametrize(
+    ("shape", "padded"),
+    [
+        ((40, 5000), (80, 5000)),
+        ((5000, 40), (5000, 80)),
+        ((100, 20000), (320, 20000)),
+        ((40, 2000), (40, 2000)),
+        ((10, 2000), (10, 2000)),
+        ((80, 5000), (80, 5000)),
+    ],
+)
+def test_thin_images_are_padded_to_survive_the_shrink(engines, shape, padded):
+    """The short side is padded on the far edge, only as far as the engine's shrink needs."""
+    image = np.zeros((*shape, 3), np.uint8)
+    image[-1, :, 1] = 90
+    image[:, -1, 2] = 70
+    ScreenshotReader(_FakeStore()).read(image)
+    passed = engines[0].image[:, :, ::-1]
+    assert passed.shape == (*padded, 3)
+    height, width = shape
+    assert np.array_equal(passed[:height, :width], image)
+    assert (passed[height:, :width] == image[-1:, :]).all()
+    assert (passed[:height, width:] == image[:, -1:]).all()
+
+
+def test_boxes_are_clamped_to_the_size_before_padding(engines, monkeypatch):
+    """A box reaching into the padding is cut back to the real image."""
+    polygons = np.array([[[10, 5], [200, 5], [200, 70], [10, 70]]], dtype=float)
+    found = SimpleNamespace(boxes=polygons, txts=("一",), scores=(0.9,))
+    monkeypatch.setattr(_FakeEngine, "__call__", lambda self, image: found)
+    (block,) = ScreenshotReader(_FakeStore()).read(np.zeros((40, 5000, 3), np.uint8))
+    assert block.text_box == Box(10, 5, 200, 40)
+
+
+def test_max_detection_side_limits_the_detector(engines):
+    """A set limit shrinks large images for the detector; nothing else changes."""
+    ScreenshotReader(_FakeStore())
+    ScreenshotReader(_FakeStore(), max_detection_side=1280)
+    default, limited = (engine.params for engine in engines)
+    assert limited == {**default, "Det.limit_type": "max", "Det.limit_side_len": 1280}
+    assert "Det.limit_type" not in default
+
+
 def test_polygons_become_enclosing_clamped_boxes():
     """Corners are rounded outward and limited to the image."""
     polygons = np.array(
@@ -178,6 +222,23 @@ def test_other_recognizers_read_fixture(recognizer):
 def test_blank_image_returns_no_blocks(reader):
     """A page without text is not an error."""
     assert reader.read(np.full((200, 300, 3), 255, np.uint8)) == []
+
+
+@pytest.mark.models
+@pytest.mark.parametrize("shape", [(40, 5000), (5000, 40), (100, 20000)])
+def test_very_thin_blank_image_returns_no_blocks(reader, shape):
+    """Strips whose short side the engine would shrink to nothing still read."""
+    assert reader.read(np.full((*shape, 3), 255, np.uint8)) == []
+
+
+@pytest.mark.models
+def test_limited_detector_reads_fixture():
+    """The faster setting reads both lines; it drops the last full stop, so that is not asserted."""
+    reader = ScreenshotReader(ModelStore(allow_download=False), max_detection_side=1280)
+    text = "".join(block.source_text for block in reader.read(_fixture_image()))
+    assert "見つかりません" in text and "直してください" in text
+    assert reader._engine.text_det.limit_type == "max"
+    assert reader._engine.text_det.limit_side_len == 1280
 
 
 @pytest.mark.models
