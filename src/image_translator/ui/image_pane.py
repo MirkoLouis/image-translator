@@ -58,6 +58,9 @@ class ImagePane(QGraphicsView):
         self._picture: QGraphicsPixmapItem | None = None
         self._regions: list[QGraphicsRectItem] = []
         self.setScene(QGraphicsScene(self))
+        # Drags over the image are for the window, which opens what is dropped.
+        self.setAcceptDrops(False)
+        self.viewport().setAcceptDrops(False)
         self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
         self.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.NoAnchor)

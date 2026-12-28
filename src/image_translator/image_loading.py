@@ -53,14 +53,24 @@ def load_image_bytes(data: bytes) -> np.ndarray:
         raise ImageLoadError("The image is damaged or not a PNG, JPEG, WebP or BMP.") from error
 
 
+def check_pixel_count(width: int, height: int) -> None:
+    """Refuse an image with more pixels than the limit."""
+    if width * height > MAX_PIXELS:
+        raise ImageLoadError(_TOO_MANY_PIXELS)
+
+
+def flatten_image(image: Image.Image) -> np.ndarray:
+    """Copy an image to an RGB uint8 array, compositing any transparency on white."""
+    return np.array(_to_rgb(image))
+
+
 def _decode(data: bytes) -> np.ndarray:
     """Check the header size, then decode the first frame."""
     with Image.open(io.BytesIO(data), formats=ALLOWED_FORMATS) as image:
         width, height = image.size
-        if width * height > MAX_PIXELS:
-            raise ImageLoadError(_TOO_MANY_PIXELS)
+        check_pixel_count(width, height)
         image.load()
-        pixels = np.array(_to_rgb(ImageOps.exif_transpose(image)))
+        pixels = flatten_image(ImageOps.exif_transpose(image))
         _logger.info(
             "Image loaded: %s, %dx%d pixels, %d bytes.",
             image.format,

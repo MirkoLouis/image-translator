@@ -60,6 +60,9 @@ class LogPanel(QDockWidget):
         self._text = QPlainTextEdit()
         self._text.setAccessibleName("Log")
         self._text.setReadOnly(True)
+        # Drags over the log are for the window, which opens what is dropped.
+        self._text.setAcceptDrops(False)
+        self._text.viewport().setAcceptDrops(False)
         # Tab moves the focus on, as nothing can be typed here.
         self._text.setTabChangesFocus(True)
         self._text.setMaximumBlockCount(MAX_LINES)

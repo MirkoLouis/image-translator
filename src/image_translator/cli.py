@@ -4,16 +4,14 @@ import argparse
 import logging
 import os
 import sys
-import uuid
 from collections.abc import Callable
 from contextlib import nullcontext
 from pathlib import Path
 
-import numpy as np
-from PIL import Image
 from PySide6.QtGui import QGuiApplication
 
 from image_translator.blocks import ImageType
+from image_translator.export import ExportError, is_same_file, save_png
 from image_translator.image_loading import ImageLoadError, load_image_file
 from image_translator.log import describe_error, logging_to
 from image_translator.model_store import ModelError, ModelStore
@@ -28,20 +26,6 @@ from image_translator.overlay import render_overlay
 from image_translator.pipeline import Pipeline, create_default_pipeline
 
 LOG_FORMAT = "%(asctime)s %(levelname)s %(message)s"
-
-
-def write_png_atomically(image: np.ndarray, path: Path) -> None:
-    """Write an RGB array as a PNG, keeping any old file until the new one is whole."""
-    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.part")
-    try:
-        # "x" refuses an existing name and, unlike mkstemp, applies the usual permissions.
-        with temporary.open("xb") as output:
-            Image.fromarray(image).save(output, format="PNG")
-            output.flush()
-            os.fsync(output.fileno())
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
 
 
 def main(
@@ -61,7 +45,10 @@ def main(
         )
     except ValueError as error:
         parser.error(str(error))
-    if _is_same_file(chosen.input, chosen.output):
+    # Also covers "" and ".", which become one path; checked before any slow work.
+    if not chosen.output.name or chosen.output.is_dir():
+        parser.error("The output must name a file.")
+    if is_same_file(chosen.input, chosen.output):
         parser.error("The output is the input image; choose another output file.")
     logging_on = nullcontext()
     if chosen.verbose:
@@ -101,14 +88,6 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _is_same_file(first: Path, second: Path) -> bool:
-    """Whether two paths name one existing file, through links too."""
-    try:
-        return os.path.samefile(first, second)
-    except OSError:
-        return False
-
-
 def _translate(
     source: Path,
     output: Path,
@@ -132,9 +111,9 @@ def _translate(
         print(f"Translation failed: {describe_error(error)}", file=sys.stderr)
         return 1
     try:
-        write_png_atomically(rendered, output)
-    except OSError as error:
-        print(f"Could not write {output} ({error.strerror or error}).", file=sys.stderr)
+        save_png(rendered, output, source)
+    except ExportError as error:
+        print(error, file=sys.stderr)
         return 1
     if result.device_note:
         print(result.device_note, file=sys.stderr)

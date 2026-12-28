@@ -163,6 +163,24 @@ def test_cli_wrong_usage_exits_2(arguments):
     assert stopped.value.code == 2
 
 
+@pytest.mark.parametrize("output", ["", ".", "/"])
+def test_cli_refuses_an_output_without_a_file_name_before_translating(qapp, source, capsys, output):
+    """It is wrong usage, and no model is loaded."""
+    loads = []
+    with pytest.raises(SystemExit) as stopped:
+        _run(["--type", "screenshot", source, output], loads)
+    assert stopped.value.code == 2
+    assert loads == []
+    assert "output" in capsys.readouterr().err
+
+
+def test_cli_writes_a_long_output_name(qapp, tmp_path, source):
+    """A name close to the file system's limit still saves."""
+    output = tmp_path / f"{'あ' * 75}.png"
+    assert _run(["--type", "screenshot", source, output]) == 0
+    assert output.is_file()
+
+
 @pytest.mark.parametrize(
     ("error", "shown"),
     [

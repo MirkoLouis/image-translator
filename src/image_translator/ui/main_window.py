@@ -2,11 +2,20 @@
 
 import itertools
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import Qt, QTimer, Slot
-from PySide6.QtGui import QCloseEvent, QKeySequence, QShortcut
+from PySide6.QtGui import (
+    QCloseEvent,
+    QDragEnterEvent,
+    QDragMoveEvent,
+    QDropEvent,
+    QKeySequence,
+    QShortcut,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -15,6 +24,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QMessageBox,
     QPushButton,
     QRadioButton,
     QSplitter,
@@ -23,6 +33,13 @@ from PySide6.QtWidgets import (
 )
 
 from image_translator.blocks import BlockStatus, ImageType
+from image_translator.export import (
+    PNG_SUFFIX,
+    ExportError,
+    is_same_file,
+    save_png,
+    suggested_name,
+)
 from image_translator.image_loading import ImageLoadError, load_image_file
 from image_translator.log import PACKAGE, describe_error, get_logger
 from image_translator.options import (
@@ -34,6 +51,13 @@ from image_translator.options import (
 )
 from image_translator.overlay import RenderedOverlay
 from image_translator.pipeline import PipelineResult
+from image_translator.ui.image_input import (
+    ImageInput,
+    can_use,
+    find_input,
+    has_web_link,
+    pixels_to_array,
+)
 from image_translator.ui.image_pane import ImagePane, link_panes
 from image_translator.ui.log_panel import LogPanel
 from image_translator.ui.worker import RUNNING_MESSAGE, TranslationWorker
@@ -47,6 +71,11 @@ SHOW_TRANSLATED_ONLY = "Show translated only"
 SHOW_SIDE_BY_SIDE = "Show side by side"
 SHOW_LOG = "Show log"
 HIDE_LOG = "Hide log"
+SAVE_FILTER = "PNG images (*.png)"
+NO_IMAGE_MESSAGE = "Clipboard has no image"
+WEB_LINK_MESSAGE = "Web links are not opened. Copy the image itself and paste it."
+NOT_PNG_MESSAGE = f"Only PNG can be saved; use a name ending in {PNG_SUFFIX}."
+SEVERAL_MESSAGE = "Only the first image was loaded."
 
 _logger = get_logger(__name__)
 
@@ -71,6 +100,10 @@ class MainWindow(QMainWindow):
         self._pending_path: Path | None = None
         # The job whose outcome is wanted; None when nothing is running for the choices.
         self._job: int | None = None
+        # The translation of the current image and choices; None while there is none.
+        self._result: np.ndarray | None = None
+        # Something about how the current image was loaded, shown with its job.
+        self._note = ""
         self._folder = ""
         self._readers = {kind: readers[0] for kind, readers in READERS_BY_TYPE.items()}
         # A zero interval combines all changes of one event-loop turn into one job.
@@ -90,36 +123,40 @@ class MainWindow(QMainWindow):
         self._log_panel.toggleViewAction().toggled.connect(self._name_log_button)
 
         self._shortcut("Ctrl+O", self._open_button.click)
+        self._shortcut("Ctrl+V", self._paste_button.click)
+        self._shortcut("Ctrl+S", self._save_button.click)
         self._shortcut("F", self._toggle_button.click)
         self._shortcut("Ctrl+L", self._log_button.click)
         self._set_tab_order()
+        self.setAcceptDrops(True)
         worker.finished.connect(self._show_result)
         worker.failed.connect(self._show_failure)
         worker.progress.connect(self._show_progress)
 
-    def load_path(self, path: Path) -> None:
+    def load_path(self, path: Path, note: str = "") -> bool:
         """Load an image file and translate it; a file that cannot be read changes nothing."""
         if not self._ready():
             self._set_status(CHOOSE_MESSAGE)
-            return
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-        try:
-            image = load_image_file(path)
-        except ImageLoadError as error:
-            _logger.error("Loading an image failed: %s", describe_error(error))
-            self._set_status(str(error))
-            return
-        finally:
-            QApplication.restoreOverrideCursor()
-        self.load_array(image, path)
+            return False
+        with _busy():
+            try:
+                image = load_image_file(path)
+            except ImageLoadError as error:
+                _logger.error("Loading an image failed: %s", describe_error(error))
+                self._set_status(str(error))
+                return False
+        self.load_array(image, path, note)
+        return True
 
-    def load_array(self, image: np.ndarray, source_path: Path | None) -> None:
+    def load_array(self, image: np.ndarray, source_path: Path | None, note: str = "") -> None:
         """Show an RGB array as the original and translate it; do not change it afterwards."""
         if not self._ready():
             self._set_status(CHOOSE_MESSAGE)
             return
         self._image = image
         self._source_path = source_path
+        self._note = note
+        self._forget_result()
         # Cleared first, so that an old translation never stands beside the new original.
         self._translated.set_image(None)
         self._original.set_image(image)
@@ -134,6 +171,35 @@ class MainWindow(QMainWindow):
     def show_download_progress(self, message: str) -> None:
         """Show how far a model download is, unless its job is already over."""
         self._show_progress(message)
+
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
+        """Show what a drop here would do."""
+        self._answer_drag(event)
+
+    def dragMoveEvent(self, event: QDragMoveEvent) -> None:
+        """Keep the same answer while the drag moves."""
+        self._answer_drag(event)
+
+    def dropEvent(self, event: QDropEvent) -> None:
+        """Load a dropped image, or say why a link is not opened."""
+        data = event.mimeData()
+        if not _accept_as(event, Qt.DropAction.CopyAction, can_use(data)) and not _accept_as(
+            event, Qt.DropAction.LinkAction, has_web_link(data)
+        ):
+            event.ignore()
+            return
+        if not self._ready():
+            self._set_status(CHOOSE_MESSAGE)
+            return
+        found = find_input(data)
+        if found is not None:
+            self._use_input(found, "Drop")
+            return
+        if has_web_link(data):
+            _logger.info("Drop: web link, not opened.")
+            self._set_status(WEB_LINK_MESSAGE)
+            return
+        _logger.info("Drop: no image.")
 
     def closeEvent(self, event: QCloseEvent) -> None:
         """Stop the worker and the log."""
@@ -160,6 +226,10 @@ class MainWindow(QMainWindow):
         self._open_button.setEnabled(False)
         self._open_button.clicked.connect(self._ask_for_image)
 
+        self._paste_button = _button("Paste")
+        self._paste_button.setEnabled(False)
+        self._paste_button.clicked.connect(self._paste)
+
         row = QHBoxLayout()
         row.addWidget(QLabel("Type:"))
         for button in self._type_buttons.values():
@@ -168,6 +238,7 @@ class MainWindow(QMainWindow):
         _add_labelled(row, "Language:", self._language)
         row.addSpacing(12)
         row.addWidget(self._open_button)
+        row.addWidget(self._paste_button)
         row.addStretch()
         return row
 
@@ -217,6 +288,9 @@ class MainWindow(QMainWindow):
         """The view and log toggles and the status text."""
         self._toggle_button = _button(SHOW_TRANSLATED_ONLY)
         self._toggle_button.clicked.connect(self._toggle_original)
+        self._save_button = _button("Save")
+        self._save_button.setEnabled(False)
+        self._save_button.clicked.connect(self._save)
         self._log_button = _button(SHOW_LOG)
         self._log_button.clicked.connect(self._toggle_log)
         self._status = QLabel(CHOOSE_MESSAGE)
@@ -226,6 +300,7 @@ class MainWindow(QMainWindow):
         self._status.setWordWrap(True)
         row = QHBoxLayout()
         row.addWidget(self._toggle_button)
+        row.addWidget(self._save_button)
         row.addWidget(self._log_button)
         row.addWidget(self._status, stretch=1)
         return row
@@ -240,12 +315,14 @@ class MainWindow(QMainWindow):
             *self._type_buttons.values(),
             self._language,
             self._open_button,
+            self._paste_button,
             self._reader,
             self._translator,
             self._device,
             self._original,
             self._translated,
             self._toggle_button,
+            self._save_button,
             self._log_button,
             *self._log_panel.focus_order,
         ]
@@ -294,6 +371,7 @@ class MainWindow(QMainWindow):
         """Enable input once both choices are made."""
         ready = self._ready()
         self._open_button.setEnabled(ready)
+        self._paste_button.setEnabled(ready)
         if not ready or self._image is not None:
             return
         self._set_status(OPEN_MESSAGE)
@@ -312,13 +390,14 @@ class MainWindow(QMainWindow):
             return
         # The running job no longer matches what is selected.
         self._job = None
-        self._set_status(RUNNING_MESSAGE)
+        self._forget_result()
+        self._set_job_status(RUNNING_MESSAGE)
         self._resubmit.start()
 
     def _submit(self) -> None:
         """Send the loaded image with the current choices to the worker."""
         self._resubmit.stop()
-        self._set_status(RUNNING_MESSAGE)
+        self._set_job_status(RUNNING_MESSAGE)
         self._job = self._worker.submit(self._image, self._options())
 
     def _ask_for_image(self) -> None:
@@ -329,6 +408,83 @@ class MainWindow(QMainWindow):
         path = Path(chosen)
         self._folder = str(path.parent)
         self.load_path(path)
+
+    def _paste(self) -> None:
+        """Load the image on the clipboard: its pixels, or else a copied image file."""
+        found = find_input(QApplication.clipboard().mimeData())
+        if found is None:
+            _logger.info("Paste: no image.")
+            self._set_status(NO_IMAGE_MESSAGE)
+            return
+        self._use_input(found, "Paste")
+
+    def _use_input(self, found: ImageInput, how: str) -> None:
+        """Load pasted or dropped content, logging sizes and results but never file names."""
+        if found.path is not None:
+            note = SEVERAL_MESSAGE if found.file_count > 1 else ""
+            if not self.load_path(found.path, note):
+                _logger.info("%s: the file was not loaded.", how)
+                return
+            height, width = self._image.shape[:2]
+            _logger.info("%s: loaded %dx%d pixels from a file.", how, width, height)
+            return
+        with _busy():
+            try:
+                image = pixels_to_array(found.pixels)
+            except ImageLoadError as error:
+                _logger.error("%s: rejected, %s", how, describe_error(error))
+                self._set_status(str(error))
+                return
+        _logger.info("%s: loaded %dx%d pixels.", how, image.shape[1], image.shape[0])
+        self.load_array(image, None)
+
+    def _answer_drag(self, event: QDragMoveEvent) -> None:
+        """Offer a copy for images; a link is taken only so that its drop can be explained."""
+        data = event.mimeData()
+        if _accept_as(event, Qt.DropAction.CopyAction, can_use(data)):
+            return
+        web_link = has_web_link(data)
+        if _accept_as(event, Qt.DropAction.LinkAction, web_link):
+            return
+        # No drop will follow, so the reason is given now.
+        if web_link:
+            self._set_status(WEB_LINK_MESSAGE)
+        event.ignore()
+
+    def _save(self) -> None:
+        """Ask where to save the shown translation, and write it there."""
+        image, source = self._result, self._source_path
+        folder = str(source.absolute().parent) if source else self._folder
+        start = str(Path(folder) / suggested_name(source))
+        chosen, _ = QFileDialog.getSaveFileName(self, "Save image", start, SAVE_FILTER)
+        if not chosen:
+            return
+        target = Path(chosen)
+        if target.suffix.lower() != PNG_SUFFIX:
+            if target.suffix or not target.name:
+                _logger.info("Save: refused, the name does not end in %s.", PNG_SUFFIX)
+                self._set_status(NOT_PNG_MESSAGE)
+                return
+            target = target.with_name(f"{target.name}{PNG_SUFFIX}")
+            if not self._may_replace(target, source):
+                return
+        with _busy():
+            try:
+                save_png(image, target, source)
+            except ExportError as error:
+                _logger.error("Saving failed: %s", describe_error(error))
+                self._set_status(str(error))
+                return
+        self._folder = str(target.parent)
+        _logger.info("Saved a %dx%d image.", image.shape[1], image.shape[0])
+        self._set_status(f"Saved {target.name}")
+
+    def _may_replace(self, target: Path, source: Path | None) -> bool:
+        """Ask about a file that the dialog never saw; the source is left to be refused."""
+        if not target.is_file() or (source is not None and is_same_file(source, target)):
+            return True
+        answer = QMessageBox.question(self, "Save image", f"Replace {target.name}?")
+        return answer == QMessageBox.StandardButton.Yes
 
     def _toggle_original(self) -> None:
         """Hide the original, or bring it back."""
@@ -347,7 +503,7 @@ class MainWindow(QMainWindow):
     def _show_progress(self, message: str) -> None:
         """Show what the running job is doing."""
         if self._job is not None:
-            self._set_status(message)
+            self._set_job_status(message)
 
     def _show_result(self, number: int, result: PipelineResult, rendered: RenderedOverlay) -> None:
         """Show the translation and what was found."""
@@ -359,7 +515,10 @@ class MainWindow(QMainWindow):
         self._translated.set_image(rendered.image)
         self._translated.set_blocks(result.blocks, drawn_boxes=rendered.drawn_boxes)
         self._original.set_blocks(result.blocks, outline=False)
-        self._set_status(_summary(result))
+        self._result = rendered.image
+        self._save_button.setEnabled(True)
+        self._set_job_status(_summary(result))
+        self._note = ""
 
     def _show_failure(self, number: int, message: str) -> None:
         """Remove any older translation and say what went wrong."""
@@ -368,11 +527,40 @@ class MainWindow(QMainWindow):
         self._job = None
         self._translated.set_image(None)
         self._original.set_blocks([])
-        self._set_status(message)
+        self._set_job_status(message)
+        self._note = ""
+
+    def _forget_result(self) -> None:
+        """Nothing can be saved until a translation for the current choices arrives."""
+        self._result = None
+        self._save_button.setEnabled(False)
+
+    def _set_job_status(self, message: str) -> None:
+        """Show a message about the current job, after any note about its image."""
+        self._set_status(f"{self._note} {message}" if self._note else message)
 
     def _set_status(self, message: str) -> None:
         """Replace the status text."""
         self._status.setText(message)
+
+
+@contextmanager
+def _busy() -> Iterator[None]:
+    """Show the busy cursor while the window cannot respond."""
+    QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+    try:
+        yield
+    finally:
+        QApplication.restoreOverrideCursor()
+
+
+def _accept_as(event: QDropEvent, action: Qt.DropAction, wanted: bool) -> bool:
+    """Take a drag with one action, if wanted and offered; a move is never taken."""
+    if not wanted or not event.possibleActions() & action:
+        return False
+    event.setDropAction(action)
+    event.accept()
+    return True
 
 
 def _dropdown(name: str) -> QComboBox:
