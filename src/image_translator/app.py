@@ -12,7 +12,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import QApplication
 
-from image_translator.model_store import ModelStore
+from image_translator.model_store import MEGABYTE, ModelStore
 from image_translator.pipeline import Pipeline, create_default_pipeline
 from image_translator.ui.main_window import MainWindow
 from image_translator.ui.worker import TranslationWorker
@@ -24,7 +24,6 @@ SCREEN_SHARE = 0.9
 PROGRESS_INTERVAL_SECONDS = 0.1
 # How often Python gets to run, so that it notices Ctrl+C while Qt waits.
 SIGNAL_CHECK_MS = 200
-MEGABYTE = 1024 * 1024
 
 
 class DownloadProgress(QObject):

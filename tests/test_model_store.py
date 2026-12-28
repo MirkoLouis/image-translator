@@ -2,8 +2,10 @@
 
 import hashlib
 import json
+import logging
 import multiprocessing
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -485,6 +487,171 @@ def test_zip_missing_a_member_raises_model_error(
     with pytest.raises(ModelError):
         store.ensure_opus()
     assert conversions == []
+
+
+def records(caplog: pytest.LogCaptureFixture) -> list[tuple[int, str]]:
+    """The level and message of everything the store logged."""
+    return [
+        (record.levelno, record.getMessage())
+        for record in caplog.records
+        if record.name == model_store.__name__
+    ]
+
+
+@pytest.fixture
+def logged(caplog: pytest.LogCaptureFixture) -> Iterator[pytest.LogCaptureFixture]:
+    """Capture the package's records from DEBUG up."""
+    with caplog.at_level(logging.DEBUG, logger="image_translator"):
+        yield caplog
+
+
+def assert_private(logged: pytest.LogCaptureFixture, store: ModelStore) -> None:
+    """No record names a folder of the user or a URL query."""
+    assert str(store.root) not in logged.text
+    assert "token=secret" not in logged.text
+
+
+@pytest.mark.parametrize(("size", "start"), [(len(PAYLOAD), " (1.0 MB)"), (None, "")])
+def test_download_is_logged_at_start_and_end_only(
+    store: ModelStore, server: FakeServer, logged, size: int | None, start: str
+) -> None:
+    """Name and known size at the start; size and time at the end; no progress steps."""
+    store.ensure(model(server.serve("/model.onnx?token=secret"), size=size), lambda *_: None)
+    (first, second) = records(logged)
+    assert first == (logging.INFO, f"Downloading model.onnx{start}.")
+    assert second[0] == logging.INFO
+    assert re.fullmatch(r"Downloaded model\.onnx: 1\.0 MB in \d+\.\d s\.", second[1])
+    assert_private(logged, store)
+
+
+def test_present_file_is_logged_once_per_store(
+    store: ModelStore, server: FakeServer, logged
+) -> None:
+    """Repeated use adds one DEBUG record, and a new store adds its own."""
+    file = model(server.serve("/model.onnx"))
+    store.ensure(file)
+    logged.clear()
+    for _ in range(3):
+        store.ensure(file)
+    present = (logging.DEBUG, "Model file model.onnx is already present.")
+    assert records(logged) == [present]
+    ModelStore(store.root).ensure(file)
+    assert records(logged) == [present, present]
+
+
+def test_failed_verification_is_logged(store: ModelStore, server: FakeServer, logged) -> None:
+    """A wrong hash is a warning with the app's own message."""
+    with pytest.raises(ModelError) as raised:
+        store.ensure(model(server.serve("/model.onnx?token=secret"), b"something else"))
+    assert records(logged)[-1] == (
+        logging.WARNING,
+        f"Download of model.onnx failed: {raised.value}",
+    )
+    assert_private(logged, store)
+
+
+def test_network_failure_is_logged_without_its_message(
+    store: ModelStore, logged, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the kind of the underlying error is named, as its text is not the app's."""
+
+    def fail(url: str):
+        """Fail with a message that holds a URL."""
+        raise OSError(f"cannot reach {url}")
+
+    monkeypatch.setattr(model_store, "_open", fail)
+    with pytest.raises(ModelError):
+        store.ensure(model("https://host/model.onnx?token=secret"))
+    assert records(logged)[-1] == (logging.WARNING, "Download of model.onnx failed: OSError")
+    assert_private(logged, store)
+
+
+def test_refused_url_is_named_without_its_query(store: ModelStore, logged) -> None:
+    """Neither the message nor the record repeats a query string."""
+    with pytest.raises(ModelError, match="https") as raised:
+        store.ensure(model("http://example.com/model.onnx?token=secret"))
+    assert "token=secret" not in str(raised.value)
+    assert_private(logged, store)
+
+
+def test_write_failure_is_logged_without_the_path(
+    store: ModelStore, server: FakeServer, logged, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A disk error names its kind only, as its text holds the folder."""
+
+    def fail(*arguments: object) -> None:
+        """Fail as a full disk would."""
+        raise OSError(28, "No space left on device", str(store.root))
+
+    monkeypatch.setattr(os, "fsync", fail)
+    with pytest.raises(ModelError):
+        store.ensure(model(server.serve("/model.onnx")))
+    assert records(logged)[-1] == (logging.WARNING, "Download of model.onnx failed: OSError")
+    assert_private(logged, store)
+
+
+@pytest.mark.parametrize("allow_download", [True, False])
+def test_damaged_cached_file_is_a_warning(
+    store: ModelStore, server: FakeServer, logged, allow_download: bool
+) -> None:
+    """A file that no longer matches is reported before it is fetched again or refused."""
+    file = model(server.serve("/model.onnx"))
+    store.ensure(file).write_bytes(b"damaged")
+    logged.clear()
+    again = ModelStore(store.root, allow_download=allow_download)
+    if allow_download:
+        again.ensure(file)
+    else:
+        with pytest.raises(ModelError):
+            again.ensure(file)
+    assert records(logged)[0] == (logging.WARNING, "Model file model.onnx failed verification.")
+    assert_private(logged, store)
+
+
+def test_conversion_is_logged_with_its_time(
+    store: ModelStore,
+    server: FakeServer,
+    monkeypatch: pytest.MonkeyPatch,
+    conversions: list,
+    logged,
+) -> None:
+    """Start and end of the conversion, then one record for later uses."""
+    serve_opus(server, monkeypatch, opus_zip())
+    directory = store.ensure_opus()
+    start, end = [entry for entry in records(logged) if "onvert" in entry[1]]
+    assert start == (logging.INFO, "Converting the translation model.")
+    assert end[0] == logging.INFO
+    assert re.fullmatch(r"Converted the translation model in \d+\.\d s\.", end[1])
+    logged.clear()
+    store.ensure_opus()
+    store.ensure_opus()
+    assert records(logged) == [(logging.DEBUG, "Converted translation model is already present.")]
+    (directory / "model.bin").write_text("damaged")
+    logged.clear()
+    store.ensure_opus()
+    assert (logging.WARNING, "Converted translation model failed verification.") in records(logged)
+    assert_private(logged, store)
+
+
+def test_failed_conversion_is_logged(
+    store: ModelStore, server: FakeServer, monkeypatch: pytest.MonkeyPatch, logged
+) -> None:
+    """The converter's error is named by type, never by its message."""
+
+    def fail(source: Path, output: Path) -> None:
+        """Stop with a message that must not be logged."""
+        raise RuntimeError(f"broke in {source}")
+
+    monkeypatch.setattr(model_store, "_convert", fail)
+    serve_opus(server, monkeypatch, opus_zip())
+    with pytest.raises(ModelError):
+        store.ensure_opus()
+    level, message = records(logged)[-1]
+    assert level == logging.WARNING
+    assert re.fullmatch(
+        r"Converting the translation model failed after \d+\.\d s: RuntimeError", message
+    )
+    assert_private(logged, store)
 
 
 def test_catalog_entries_are_pinned() -> None:

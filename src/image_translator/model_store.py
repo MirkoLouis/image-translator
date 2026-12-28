@@ -4,10 +4,12 @@ import argparse
 import fcntl
 import hashlib
 import json
+import logging
 import os
 import shutil
 import sys
 import tempfile
+import time
 import urllib.request
 import zipfile
 from collections.abc import Callable, Iterator
@@ -23,6 +25,7 @@ from image_translator.model_catalog import ALL_FILES, OPUS_ZIP, ModelFile
 MAX_DOWNLOAD_BYTES = 2 * 1024**3
 TIMEOUT_SECONDS = 60
 CHUNK_BYTES = 1024 * 1024
+MEGABYTE = 1024 * 1024
 PARALLEL_DOWNLOADS = 3
 DOWNLOAD_COMMAND = "python -m image_translator.model_store --all"
 MANIFEST = "manifest.json"
@@ -36,6 +39,10 @@ OPUS_MEMBERS = (
 TOKENIZERS = ("source.spm", "target.spm")
 
 ProgressCallback = Callable[[str, int, int], None]
+
+# Not log.get_logger: log.py imports ModelError from here. The name is already
+# under the package logger.
+_logger = logging.getLogger(__name__)
 
 
 class ModelError(Exception):
@@ -56,36 +63,56 @@ class ModelStore:
         self.allow_download = allow_download
         # Reports the downloads of callers that pass no callback of their own.
         self.on_progress = on_progress
+        self._reported_present: set[str] = set()
 
     def ensure(self, file: ModelFile, on_progress: ProgressCallback | None = None) -> Path:
         """Return the path of a verified file, downloading it if allowed."""
         path = self.root / _stored_name(file)
+        what = f"Model file {file.name}"
         with _disk_errors(path):
             if _matches(path, file.sha256):
+                self._log_present(what)
                 return path
-            self._require_download(file.name)
+            self._require_download(file.name, what, path)
             with self._lock(path.name):
                 # Another process may have finished it while this one waited.
-                if not _matches(path, file.sha256):
-                    _download(file, path, on_progress or self.on_progress)
+                if _matches(path, file.sha256):
+                    self._log_present(what)
+                    return path
+                _warn_if_damaged(what, path)
+                _download(file, path, on_progress or self.on_progress)
         return path
 
     def ensure_opus(self, on_progress: ProgressCallback | None = None) -> Path:
         """Return the directory of the verified CTranslate2 OPUS-MT model."""
         directory = self.root / f"opus-ja-en-{OPUS_ZIP.sha256[:16]}"
+        what = "Converted translation model"
         with _disk_errors(directory):
             if _is_converted(directory):
+                self._log_present(what)
                 return directory
-            self._require_download("The translation model")
+            self._require_download("The translation model", what, directory)
             with self._lock(directory.name):
-                if not _is_converted(directory):
-                    _build_opus(self.ensure(OPUS_ZIP, on_progress), directory)
+                if _is_converted(directory):
+                    self._log_present(what)
+                    return directory
+                _warn_if_damaged(what, directory)
+                _build_opus(self.ensure(OPUS_ZIP, on_progress), directory)
         return directory
 
-    def _require_download(self, what: str) -> None:
+    def _require_download(self, name: str, what: str, path: Path) -> None:
         """Refuse to go on when this store may not fetch anything."""
-        if not self.allow_download:
-            raise ModelError(f"{what} is missing or damaged. Run: {DOWNLOAD_COMMAND}")
+        if self.allow_download:
+            return
+        _warn_if_damaged(what, path)
+        raise ModelError(f"{name} is missing or damaged. Run: {DOWNLOAD_COMMAND}")
+
+    def _log_present(self, what: str) -> None:
+        """Note a usable model the first time only, so that switching models stays quiet."""
+        if what in self._reported_present:
+            return
+        self._reported_present.add(what)
+        _logger.debug("%s is already present.", what)
 
     @contextmanager
     def _lock(self, name: str) -> Iterator[None]:
@@ -118,6 +145,21 @@ def _disk_errors(path: Path) -> Iterator[None]:
             f"Could not read or write {path} ({error.strerror or error}). "
             "Check the folder's permissions and the free disk space."
         ) from error
+
+
+def _warn_if_damaged(what: str, path: Path) -> None:
+    """Warn about a model that is on disk but did not match its hashes."""
+    if path.exists():
+        _logger.warning("%s failed verification.", what)
+
+
+def _log_reason(error: Exception) -> str:
+    """Why something failed, without messages from outside the app, which may hold paths."""
+    cause = error.__cause__ if isinstance(error, ModelError) else error
+    if cause is None:
+        return str(error)
+    status = getattr(cause, "code", None)
+    return f"{type(cause).__name__} {status}" if status else type(cause).__name__
 
 
 def _stored_name(file: ModelFile) -> str:
@@ -175,7 +217,9 @@ class _CheckedRedirects(urllib.request.HTTPRedirectHandler):
 def _open(url: str):
     """Open a checked URL with a socket timeout."""
     if not _is_allowed_url(url):
-        raise ModelError(f"Refusing to download from {url}: only https addresses are allowed.")
+        # A query string can carry a token, and this message reaches the log.
+        shown = url.partition("?")[0]
+        raise ModelError(f"Refusing to download from {shown}: only https addresses are allowed.")
     handlers = [_CheckedRedirects()]
     # A proxy from the environment must not receive loopback requests.
     if urlsplit(url).scheme == "http":
@@ -208,6 +252,24 @@ def _receive(file: ModelFile) -> Iterator[tuple[bytes, int]]:
 
 
 def _download(file: ModelFile, path: Path, on_progress: ProgressCallback | None) -> None:
+    """Fetch a model file and log how it went."""
+    size = f" ({file.size / MEGABYTE:.1f} MB)" if file.size else ""
+    _logger.info("Downloading %s%s.", file.name, size)
+    start = time.monotonic()
+    try:
+        _fetch(file, path, on_progress)
+    except (ModelError, OSError) as error:
+        _logger.warning("Download of %s failed: %s", file.name, _log_reason(error))
+        raise
+    _logger.info(
+        "Downloaded %s: %.1f MB in %.1f s.",
+        file.name,
+        path.stat().st_size / MEGABYTE,
+        time.monotonic() - start,
+    )
+
+
+def _fetch(file: ModelFile, path: Path, on_progress: ProgressCallback | None) -> None:
     """Fetch into a temporary file and move it into place only if the hash matches."""
     # Partial files of killed processes; the caller's lock means none is in use.
     for stale in path.parent.glob(f"{path.name}.*.part"):
@@ -289,6 +351,8 @@ def _build_opus(archive: Path, directory: Path) -> None:
         work = Path(work_name)
         source, model = work / "source", work / "model"
         source.mkdir()
+        _logger.info("Converting the translation model.")
+        start = time.monotonic()
         try:
             _extract_members(archive, source)
             _convert(source, model)
@@ -297,6 +361,11 @@ def _build_opus(archive: Path, directory: Path) -> None:
             _write_manifest(model)
         # The converter raises many unrelated types.
         except Exception as error:
+            _logger.warning(
+                "Converting the translation model failed after %.1f s: %s",
+                time.monotonic() - start,
+                type(error).__name__,
+            )
             raise ModelError(
                 f"Could not convert the translation model ({type(error).__name__}). "
                 "Check the free disk space and try again."
@@ -304,6 +373,7 @@ def _build_opus(archive: Path, directory: Path) -> None:
         if directory.exists():
             os.replace(directory, work / "replaced")
         os.replace(model, directory)
+    _logger.info("Converted the translation model in %.1f s.", time.monotonic() - start)
 
 
 def _print_progress() -> ProgressCallback:
