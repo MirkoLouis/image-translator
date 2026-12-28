@@ -23,7 +23,10 @@ build-backend = "uv_build"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "--basetemp=.pytest_tmp"
-markers = ["models: needs the downloaded models; fails when they are missing"]
+markers = [
+    "models: needs the downloaded models; fails when they are missing",
+    "lfm2: needs the lfm2 dependency group (uv run --group lfm2)",
+]
 
 [dependency-groups]
 dev = [
@@ -31,6 +34,9 @@ dev = [
     "pytest==9.2.0",
     "pytest-qt==4.5.0",
     "ruff>=0.17.8",
+]
+lfm2 = [
+    "llama-cpp-python==0.3.38",
 ]
 
 [tool.ruff]
