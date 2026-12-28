@@ -11,7 +11,14 @@ import numpy as np
 import pytest
 from PIL import Image
 from PySide6.QtCore import QByteArray, QMetaType, QMimeData, QPoint, QPointF, Qt, QUrl
-from PySide6.QtGui import QColor, QDragEnterEvent, QDragMoveEvent, QDropEvent, QImage
+from PySide6.QtGui import (
+    QColor,
+    QDragEnterEvent,
+    QDragLeaveEvent,
+    QDragMoveEvent,
+    QDropEvent,
+    QImage,
+)
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QPushButton, QWidget
 from test_image_loading import encode, png_header_only
 from test_main_window import (
@@ -80,6 +87,7 @@ def window(qtbot, worker):
     built.resize(1000, 700)
     built.show()
     yield built
+    end_drag(built)
     built.close()
 
 
@@ -111,8 +119,17 @@ def mime(*, image: QImage | None = None, paths=(), links=()) -> QMimeData:
 ALL_ACTIONS = Qt.DropAction.CopyAction | Qt.DropAction.MoveAction | Qt.DropAction.LinkAction
 
 
+def end_drag(window: QWidget) -> None:
+    """Leave the window, so that Qt forgets which widget accepted a drag.
+
+    Qt keeps a bare pointer to it, and a later drop would crash once it is destroyed.
+    """
+    QApplication.sendEvent(window, QDragLeaveEvent())
+
+
 def enter(window: QWidget, data: QMimeData, actions=ALL_ACTIONS) -> QDragEnterEvent:
     """Start a drag over the window."""
+    end_drag(window)
     event = QDragEnterEvent(
         QPoint(5, 5), actions, data, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
     )
@@ -192,7 +209,7 @@ def test_local_file_is_preferred_to_pixels(window, worker, clipboard, dialog, tm
     assert len(worker.jobs) == 1
     worker.complete()
     dialog.answer = str(source)
-    button(window, "Save").click()
+    button(window, "Save as…").click()
     assert dialog.calls[-1][0] == str(tmp_path / "page_translated.png")
     assert source.read_bytes() == before
     assert "source" in status(window)
@@ -211,7 +228,7 @@ def test_unreadable_file_uses_pixels_and_stays_protected(
     assert len(worker.jobs) == 1
     worker.complete()
     dialog.answer = str(source)
-    button(window, "Save").click()
+    button(window, "Save as…").click()
     assert dialog.calls[-1][0] == str(tmp_path / "page_translated.png")
     assert source.read_bytes() == b"not an image"
     assert "source" in status(window)
@@ -422,14 +439,14 @@ def test_no_child_of_the_window_takes_drops(window):
 
 def test_save_is_disabled_without_result(qtbot, window, worker):
     """Enabled only while the shown translation belongs to the image and the choices."""
-    save = button(window, "Save")
-    assert not save.isEnabled()
+    save, save_as = button(window, "Save"), button(window, "Save as…")
+    assert not save.isEnabled() and not save_as.isEnabled()
     load(window)
     assert not save.isEnabled()
     worker.complete()
-    assert save.isEnabled()
+    assert save.isEnabled() and save_as.isEnabled()
     pick(window, "Translator", TranslatorModel.OPUS)
-    assert not save.isEnabled()
+    assert not save.isEnabled() and not save_as.isEnabled()
     wait_for_jobs(qtbot, worker, 2)
     assert not save.isEnabled()
     worker.failed.emit(2, "Broken.")
@@ -456,9 +473,9 @@ class SaveDialog:
         return self.answer, file_filter
 
 
-@pytest.fixture
+@pytest.fixture(autouse=True)
 def dialog(monkeypatch) -> SaveDialog:
-    """A scripted save dialog."""
+    """A scripted save dialog for every test, so that a real one never waits for an answer."""
     return SaveDialog(monkeypatch)
 
 
@@ -501,14 +518,14 @@ def test_save_starts_in_the_source_folder_then_the_last_one(window, worker, dial
     """A file suggests its own folder; pasted pixels use the folder used last."""
     source = image_file(tmp_path, "page.jpg")
     finished(window, worker, source)
-    button(window, "Save").click()
+    button(window, "Save as…").click()
     assert dialog.calls[-1] == (str(tmp_path / "page_translated.png"), "PNG images (*.png)")
     (tmp_path / "out").mkdir()
     dialog.answer = str(tmp_path / "out" / "x.png")
-    button(window, "Save").click()
+    button(window, "Save as…").click()
     finished(window, worker)
     dialog.answer = ""
-    button(window, "Save").click()
+    button(window, "Save as…").click()
     assert dialog.calls[-1][0] == str(tmp_path / "out" / "translated.png")
 
 
@@ -557,7 +574,7 @@ def test_save_over_the_source_is_refused_in_the_window(
     before = source.read_bytes()
     finished(window, worker, source)
     dialog.answer = str(tmp_path / name)
-    button(window, "Save").click()
+    button(window, "Save as…").click()
     assert source.read_bytes() == before
     assert "source" in status(window)
     assert len(questions) == 1
@@ -574,7 +591,7 @@ def test_save_failure_is_shown_without_the_path(window, worker, dialog, tmp_path
 
 
 def test_shortcuts_paste_and_save(qtbot, window, worker, clipboard, dialog):
-    """Ctrl+V pastes and Ctrl+S saves, also with the log focused."""
+    """Ctrl+V pastes and Ctrl+S saves, also with the log focused; no file means a dialog."""
     window.activateWindow()
     qtbot.waitUntil(window.isActiveWindow)
     choose(window)
@@ -586,6 +603,12 @@ def test_shortcuts_paste_and_save(qtbot, window, worker, clipboard, dialog):
     worker.complete()
     qtbot.keyClick(QApplication.focusWidget(), Qt.Key.Key_S, Qt.KeyboardModifier.ControlModifier)
     assert len(dialog.calls) == 1
+    qtbot.keyClick(
+        QApplication.focusWidget(),
+        Qt.Key.Key_S,
+        Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier,
+    )
+    assert len(dialog.calls) == 2
 
 
 def test_input_and_save_are_logged_without_file_names(
@@ -608,11 +631,11 @@ def test_input_and_save_are_logged_without_file_names(
     drop(window, mime(links=[f"https://example.invalid/{FILE_NAME}"]))
     worker.complete()
     dialog.answer = str(folder / f"{FILE_NAME}-out.png")
-    button(window, "Save").click()
+    button(window, "Save as…").click()
     dialog.answer = str(folder / "missing" / f"{FILE_NAME}.png")
-    button(window, "Save").click()
+    button(window, "Save as…").click()
     dialog.answer = str(source)
-    button(window, "Save").click()
+    button(window, "Save as…").click()
     log = caplog.text
     assert "secret-title" not in log and "秘密" not in log
     for expected in (
@@ -763,6 +786,79 @@ def test_renamed_source_is_not_overwritten(
     renamed = source.rename(tmp_path / "renamed.png")
     before = renamed.read_bytes()
     dialog.answer = str(renamed)
-    button(window, "Save").click()
+    button(window, "Save as…").click()
     assert renamed.read_bytes() == before
     assert "source" in status(window)
+
+
+def test_save_writes_beside_the_original_without_asking(
+    window, worker, dialog, questions, tmp_path
+):
+    """One press, the original's name, and only the name in the status."""
+    source = image_file(tmp_path, "page.jpg")
+    before = source.read_bytes()
+    rendered = finished(window, worker, source)
+    button(window, "Save").click()
+    with Image.open(tmp_path / "page_translated.png") as written:
+        assert np.array_equal(np.asarray(written), rendered)
+    assert status(window) == "Saved page_translated.png"
+    assert source.read_bytes() == before
+    assert dialog.calls == [] and len(questions) == 1
+    assert "_translated" in button(window, "Save").toolTip()
+
+
+def test_saving_twice_keeps_both_and_old_files(window, worker, dialog, questions, tmp_path):
+    """Existing names are passed over with a number; nothing is replaced."""
+    source = image_file(tmp_path)
+    (tmp_path / "page_translated.png").write_bytes(b"old")
+    finished(window, worker, source)
+    button(window, "Save").click()
+    assert status(window) == "Saved page_translated (2).png"
+    second = (tmp_path / "page_translated (2).png").read_bytes()
+    button(window, "Save").click()
+    assert status(window) == "Saved page_translated (3).png"
+    assert (tmp_path / "page_translated.png").read_bytes() == b"old"
+    assert (tmp_path / "page_translated (2).png").read_bytes() == second
+    assert len(list(tmp_path.iterdir())) == 4
+    assert dialog.calls == [] and len(questions) == 1
+
+
+def test_save_with_a_long_japanese_name(window, worker, tmp_path):
+    """81 characters leave no room for the ending, so the name is shortened."""
+    source = image_file(tmp_path, f"{'あ' * 81}.jpg")
+    finished(window, worker, source)
+    button(window, "Save").click()
+    button(window, "Save").click()
+    saved = [path.name for path in tmp_path.iterdir() if path != source]
+    assert len(saved) == 2 and all(name.startswith("あ" * 70) for name in saved)
+    assert any(name.endswith("_translated (2).png") for name in saved)
+
+
+def test_save_in_a_read_only_folder_suggests_save_as(window, worker, dialog, tmp_path):
+    """The reason is shown without the folder, and nothing is left behind."""
+    folder = tmp_path / "locked"
+    folder.mkdir()
+    finished(window, worker, image_file(folder))
+    folder.chmod(0o500)
+    try:
+        button(window, "Save").click()
+    finally:
+        folder.chmod(0o700)
+    assert status(window).startswith("Could not write page_translated.png (Permission denied).")
+    assert "Save as…" in status(window)
+    assert str(tmp_path) not in status(window)
+    assert [path.name for path in folder.iterdir()] == ["page.png"]
+    assert dialog.calls == []
+    assert QApplication.overrideCursor() is None
+
+
+@pytest.mark.parametrize("how", ["paste", "drop"])
+def test_save_without_a_file_asks_where(window, worker, clipboard, dialog, tmp_path, how):
+    """Pixels alone have no folder."""
+    choose(window)
+    give(window, clipboard, how, mime(image=picture()))
+    worker.complete()
+    dialog.answer = str(tmp_path / "out.png")
+    button(window, "Save").click()
+    assert [start for start, _ in dialog.calls] == ["translated.png"]
+    assert (tmp_path / "out.png").exists()

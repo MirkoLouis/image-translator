@@ -1,12 +1,15 @@
 """Tests for saving the translated image."""
 
+import errno
+import os
 from pathlib import Path
 
 import numpy as np
 import pytest
 from PIL import Image
 
-from image_translator.export import ExportError, save_png, suggested_name
+from image_translator import export
+from image_translator.export import ExportError, save_beside, save_png, suggested_name
 from image_translator.image_loading import identity_of, load_image_file
 
 
@@ -102,3 +105,66 @@ def test_save_refuses_the_renamed_source(tmp_path):
     with pytest.raises(ExportError, match="source"):
         save_png(pixels(7), renamed, source, opened[0])
     assert renamed.read_bytes() == before
+
+
+def no_hard_links(source, target) -> None:
+    """Fail as a file system without hard links does."""
+    raise PermissionError(errno.EPERM, "Operation not permitted")
+
+
+@pytest.fixture(params=["hard link", "copy"])
+def links(request, monkeypatch) -> str:
+    """Run a test with and without support for hard links."""
+    if request.param == "copy":
+        monkeypatch.setattr(os, "link", no_hard_links)
+    return request.param
+
+
+def test_save_beside_never_replaces(tmp_path, links):
+    """Files, folders and dangling links all keep their names."""
+    source = tmp_path / "page.jpg"
+    source.write_bytes(b"original")
+    (tmp_path / "page_translated.png").write_bytes(b"old")
+    (tmp_path / "page_translated (2).png").mkdir()
+    (tmp_path / "page_translated (3).png").symlink_to(tmp_path / "nowhere")
+    saved = save_beside(pixels(7), source)
+    assert saved == tmp_path / "page_translated (4).png"
+    with Image.open(saved) as written:
+        assert written.format == "PNG" and written.getpixel((0, 0)) == (7, 7, 7)
+    assert (tmp_path / "page_translated.png").read_bytes() == b"old"
+    assert not (tmp_path / "nowhere").exists()
+    assert not [name for name in names(tmp_path) if name.endswith(".part")]
+
+
+def test_save_beside_keeps_a_file_that_appears_in_between(tmp_path, monkeypatch, links):
+    """Creation is exclusive, so there is no moment in which a new file can be lost."""
+    link = os.link
+
+    def intrude(source, target) -> None:
+        """Take the name just before it would be used, once."""
+        if not (tmp_path / "page_translated.png").exists():
+            (tmp_path / "page_translated.png").write_bytes(b"intruder")
+        if links == "copy":
+            no_hard_links(source, target)
+        link(source, target)
+
+    monkeypatch.setattr(os, "link", intrude)
+    saved = save_beside(pixels(), tmp_path / "page.jpg")
+    assert saved.name == "page_translated (2).png"
+    assert (tmp_path / "page_translated.png").read_bytes() == b"intruder"
+
+
+def test_failed_copy_leaves_no_partial_file(tmp_path, monkeypatch):
+    """Without hard links the file is written in place, so a failure removes it."""
+
+    def fail(source, target, *arguments) -> None:
+        """Write a few bytes, then run out of space."""
+        target.write(b"half")
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(os, "link", no_hard_links)
+    monkeypatch.setattr(export.shutil, "copyfileobj", fail)
+    with pytest.raises(ExportError) as stopped:
+        save_beside(pixels(), tmp_path / "page.jpg")
+    assert str(stopped.value) == "Could not write page_translated.png (No space left on device)."
+    assert names(tmp_path) == []

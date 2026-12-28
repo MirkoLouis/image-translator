@@ -176,6 +176,13 @@ the choices stay available in the app instead of being fixed after the benchmark
   is the only start command and choosing GPU needs no extra flags. The cost is about 2.5 GB more
   disk on every install, also where no NVIDIA GPU exists. The package includes the CPU provider;
   with CPU selected no CUDA library is loaded, and import and CPU read times did not change.
+- **Saving since 2026-12-29** (replaces item 7 where they differ): "Save" (Ctrl+S) writes at
+  once, without a dialog, to the original's folder as `<name>_translated.png`, or
+  `<name>_translated (2).png` and so on when the name is taken. It never replaces a file and never
+  asks. A pasted image or dropped pixels without a file open the dialog instead. "Save as…"
+  (Ctrl+Shift+S) always opens the dialog. A long name is shortened to fit the file system. The
+  source is never overwritten, also after it was renamed. Reason: the user asked for one-click
+  saving under the original's name.
 - **Log panel.** A panel in the window, hidden until "Show log" is pressed, lists every step:
   image size and format, models and load times, device in use, blocks found with position,
   confidence and status, translation time, drawing details, and errors. Blocks appear by number.

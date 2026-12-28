@@ -40,11 +40,14 @@ distrobox enter CONTAINER -- bash -c "cd /path/to/image-translator && uv run ima
 2. Open, paste or drop an image. Links to web pages are not opened; copy the image itself instead.
 3. Point at a text to see the Japanese that was read and the full English. A pink outline marks
    text that could not be read or translated reliably.
-4. Save the translation as a PNG. The original file is never overwritten.
+4. **Save** writes the translation at once beside the original, as `<name>_translated.png`, then
+   `<name>_translated (2).png` and so on. It never replaces a file. A pasted picture has no file,
+   so Save asks where to put it. **Save as…** always asks. The original file is never overwritten.
 
 | Key | Action |
 |---|---|
-| Ctrl+O, Ctrl+V, Ctrl+S | Open, paste, save |
+| Ctrl+O, Ctrl+V | Open, paste |
+| Ctrl+S, Ctrl+Shift+S | Save, save as |
 | F | Show only the translation, or both images |
 | Ctrl+L | Show or hide the log |
 | Mouse wheel, drag | Zoom, move |

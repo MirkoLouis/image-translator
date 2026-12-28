@@ -557,6 +557,7 @@ def test_tab_order_follows_the_layout(window):
         "Translated image",
         "Show translated only",
         "Save",
+        "Save as…",
         "Show log",
         "Log",
         "Copy",

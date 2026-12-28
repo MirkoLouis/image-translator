@@ -37,6 +37,7 @@ from image_translator.export import (
     PNG_SUFFIX,
     ExportError,
     is_source,
+    save_beside,
     save_png,
     suggested_name,
 )
@@ -77,6 +78,11 @@ SHOW_SIDE_BY_SIDE = "Show side by side"
 SHOW_LOG = "Show log"
 HIDE_LOG = "Hide log"
 SAVE_FILTER = "PNG images (*.png)"
+SAVE_AS = "Save as…"
+SAVE_TOOLTIP = (
+    "Saves in the original's folder under its name plus _translated, replacing nothing.\n"
+    "An image that has no file asks where to save."
+)
 NO_IMAGE_MESSAGE = "Clipboard has no image"
 WEB_LINK_MESSAGE = "Web links are not opened. Copy the image itself and paste it."
 NOT_PNG_MESSAGE = f"Only PNG can be saved; use a name ending in {PNG_SUFFIX}."
@@ -132,6 +138,7 @@ class MainWindow(QMainWindow):
         self._shortcut("Ctrl+O", self._open_button.click)
         self._shortcut("Ctrl+V", self._paste_button.click)
         self._shortcut("Ctrl+S", self._save_button.click)
+        self._shortcut("Ctrl+Shift+S", self._save_as_button.click)
         self._shortcut("F", self._toggle_button.click)
         self._shortcut("Ctrl+L", self._log_button.click)
         self._set_tab_order()
@@ -317,8 +324,11 @@ class MainWindow(QMainWindow):
         self._toggle_button = _button(SHOW_TRANSLATED_ONLY)
         self._toggle_button.clicked.connect(self._toggle_original)
         self._save_button = _button("Save")
-        self._save_button.setEnabled(False)
+        self._save_button.setToolTip(SAVE_TOOLTIP)
         self._save_button.clicked.connect(self._save)
+        self._save_as_button = _button(SAVE_AS)
+        self._save_as_button.clicked.connect(self._save_as)
+        self._allow_saving(False)
         self._log_button = _button(SHOW_LOG)
         self._log_button.clicked.connect(self._toggle_log)
         self._status = QLabel(CHOOSE_MESSAGE)
@@ -329,6 +339,7 @@ class MainWindow(QMainWindow):
         row = QHBoxLayout()
         row.addWidget(self._toggle_button)
         row.addWidget(self._save_button)
+        row.addWidget(self._save_as_button)
         row.addWidget(self._log_button)
         row.addWidget(self._status, stretch=1)
         return row
@@ -351,6 +362,7 @@ class MainWindow(QMainWindow):
             self._translated,
             self._toggle_button,
             self._save_button,
+            self._save_as_button,
             self._log_button,
             *self._log_panel.focus_order,
         ]
@@ -486,6 +498,21 @@ class MainWindow(QMainWindow):
         event.ignore()
 
     def _save(self) -> None:
+        """Write the shown translation beside its source, or ask where without one."""
+        source = self._source_path
+        if source is None:
+            self._save_as()
+            return
+        image = self._result
+        with _busy():
+            try:
+                target = save_beside(image, source)
+            except ExportError as error:
+                self._report_failed_save(error, f" Try “{SAVE_AS}” for another folder.")
+                return
+        self._report_saved(target, image)
+
+    def _save_as(self) -> None:
         """Ask where to save the shown translation, and write it there."""
         image, source, identity = self._result, self._source_path, self._source_identity
         folder = str(source.absolute().parent) if source else self._folder
@@ -506,12 +533,20 @@ class MainWindow(QMainWindow):
             try:
                 save_png(image, target, source, identity)
             except ExportError as error:
-                _logger.error("Saving failed: %s", describe_error(error))
-                self._set_status(str(error))
+                self._report_failed_save(error)
                 return
+        self._report_saved(target, image)
+
+    def _report_saved(self, target: Path, image: np.ndarray) -> None:
+        """Say which file was written, without its folder."""
         self._folder = str(target.parent)
         _logger.info("Saved a %dx%d image.", image.shape[1], image.shape[0])
         self._set_status(f"Saved {target.name}")
+
+    def _report_failed_save(self, error: ExportError, advice: str = "") -> None:
+        """Say why nothing was written."""
+        _logger.error("Saving failed: %s", describe_error(error))
+        self._set_status(f"{error}{advice}")
 
     def _may_replace(
         self, target: Path, source: Path | None, identity: FileIdentity | None
@@ -552,7 +587,7 @@ class MainWindow(QMainWindow):
         self._translated.set_blocks(result.blocks, drawn_boxes=rendered.drawn_boxes)
         self._original.set_blocks(result.blocks, outline=False)
         self._result = rendered.image
-        self._save_button.setEnabled(True)
+        self._allow_saving(True)
         self._set_job_status(_summary(result))
         self._note = ""
 
@@ -569,7 +604,12 @@ class MainWindow(QMainWindow):
     def _forget_result(self) -> None:
         """Nothing can be saved until a translation for the current choices arrives."""
         self._result = None
-        self._save_button.setEnabled(False)
+        self._allow_saving(False)
+
+    def _allow_saving(self, allowed: bool) -> None:
+        """Enable both ways of saving together."""
+        self._save_button.setEnabled(allowed)
+        self._save_as_button.setEnabled(allowed)
 
     def _set_job_status(self, message: str) -> None:
         """Show a message about the current job, after any note about its image."""
