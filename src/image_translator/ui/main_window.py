@@ -1,6 +1,7 @@
 """The main window: the choices on top, the two images, and the state underneath."""
 
 import itertools
+import logging
 from pathlib import Path
 
 import numpy as np
@@ -23,7 +24,7 @@ from PySide6.QtWidgets import (
 
 from image_translator.blocks import BlockStatus, ImageType
 from image_translator.image_loading import ImageLoadError, load_image_file
-from image_translator.log import describe_error, get_logger
+from image_translator.log import PACKAGE, describe_error, get_logger
 from image_translator.options import (
     READERS_BY_TYPE,
     Device,
@@ -33,6 +34,7 @@ from image_translator.options import (
 )
 from image_translator.pipeline import PipelineResult
 from image_translator.ui.image_pane import ImagePane, link_panes
+from image_translator.ui.log_panel import LogPanel
 from image_translator.ui.worker import RUNNING_MESSAGE, TranslationWorker
 
 WINDOW_TITLE = "Image Translator"
@@ -42,6 +44,8 @@ OPEN_MESSAGE = "Open an image to translate."
 NO_TEXT_MESSAGE = "No Japanese text found"
 SHOW_TRANSLATED_ONLY = "Show translated only"
 SHOW_SIDE_BY_SIDE = "Show side by side"
+SHOW_LOG = "Show log"
+HIDE_LOG = "Hide log"
 
 _logger = get_logger(__name__)
 
@@ -57,6 +61,9 @@ class MainWindow(QMainWindow):
         """Build the layout around a worker that the window shuts down when closed."""
         super().__init__(parent)
         self.setWindowTitle(WINDOW_TITLE)
+        # Attached first, so that nothing after this point is missing from the log.
+        self._log_panel = LogPanel(self)
+        self._log_panel.attach(logging.getLogger(PACKAGE))
         self._worker = worker
         self._image: np.ndarray | None = None
         self._source_path: Path | None = None
@@ -76,9 +83,14 @@ class MainWindow(QMainWindow):
         layout.addWidget(self._panes(), stretch=1)
         layout.addLayout(self._bottom_row())
         self.setCentralWidget(central)
+        self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self._log_panel)
+        self._log_panel.hide()
+        # The action follows the panel, also when its own close button hides it.
+        self._log_panel.toggleViewAction().toggled.connect(self._name_log_button)
 
         self._shortcut("Ctrl+O", self._open_button.click)
         self._shortcut("F", self._toggle_button.click)
+        self._shortcut("Ctrl+L", self._log_button.click)
         self._set_tab_order()
         worker.finished.connect(self._show_result)
         worker.failed.connect(self._show_failure)
@@ -123,11 +135,12 @@ class MainWindow(QMainWindow):
         self._show_progress(message)
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        """Stop the worker."""
+        """Stop the worker and the log."""
         self._resubmit.stop()
         self._job = None
         # A thread that cannot be stopped is handled by the worker when the process exits.
         self._worker.shutdown()
+        self._log_panel.detach()
         super().closeEvent(event)
 
     def _input_row(self) -> QHBoxLayout:
@@ -200,9 +213,11 @@ class MainWindow(QMainWindow):
         return splitter
 
     def _bottom_row(self) -> QHBoxLayout:
-        """The view toggle and the status text."""
+        """The view and log toggles and the status text."""
         self._toggle_button = _button(SHOW_TRANSLATED_ONLY)
         self._toggle_button.clicked.connect(self._toggle_original)
+        self._log_button = _button(SHOW_LOG)
+        self._log_button.clicked.connect(self._toggle_log)
         self._status = QLabel(CHOOSE_MESSAGE)
         self._status.setAccessibleName("Status")
         # Messages may hold file or model names, which must not be read as markup.
@@ -210,8 +225,8 @@ class MainWindow(QMainWindow):
         self._status.setWordWrap(True)
         row = QHBoxLayout()
         row.addWidget(self._toggle_button)
+        row.addWidget(self._log_button)
         row.addWidget(self._status, stretch=1)
-        self._bottom = row
         return row
 
     def _shortcut(self, keys: str, action) -> None:
@@ -230,6 +245,8 @@ class MainWindow(QMainWindow):
             self._original,
             self._translated,
             self._toggle_button,
+            self._log_button,
+            *self._log_panel.focus_order,
         ]
         for before, after in itertools.pairwise(order):
             QWidget.setTabOrder(before, after)
@@ -317,6 +334,14 @@ class MainWindow(QMainWindow):
         hide = not self._original_column.isHidden()
         self._original_column.setHidden(hide)
         self._toggle_button.setText(SHOW_SIDE_BY_SIDE if hide else SHOW_TRANSLATED_ONLY)
+
+    def _toggle_log(self) -> None:
+        """Show the log, or hide it."""
+        self._log_panel.setVisible(self._log_panel.isHidden())
+
+    def _name_log_button(self, shown: bool) -> None:
+        """Label the button with what pressing it does."""
+        self._log_button.setText(HIDE_LOG if shown else SHOW_LOG)
 
     def _show_progress(self, message: str) -> None:
         """Show what the running job is doing."""
