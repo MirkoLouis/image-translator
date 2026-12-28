@@ -21,7 +21,11 @@ FAKE_WORKER = """
 import os
 import sys
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
+# The fakes never use RapidOCR, and importing it is most of a worker's start-up time.
+for module in ("rapidocr", "rapidocr.utils", "rapidocr.utils.typings"):
+    sys.modules[module] = MagicMock()
 sys.path.insert(0, {benchmarks!r})
 import run_benchmark
 from image_translator.blocks import Box, TextBlock
