@@ -142,8 +142,10 @@ def test_unusable_gpu_is_reported_at_load(monkeypatch, tmp_path):
         raise ValueError("no CUDA-capable device")
 
     monkeypatch.setattr(opus.ctranslate2, "Translator", refuse)
-    with pytest.raises(ModelError, match="GPU.*no CUDA-capable device"):
+    with pytest.raises(ModelError, match=r"GPU \(ValueError\)") as raised:
         OpusTranslator(_FakeStore(tmp_path), "cuda")
+    assert "no CUDA-capable device" not in str(raised.value)
+    assert "no CUDA-capable device" in str(raised.value.__cause__)
 
 
 def test_unusable_gpu_is_reported_on_first_use(monkeypatch, tmp_path):
@@ -155,8 +157,11 @@ def test_unusable_gpu_is_reported_on_first_use(monkeypatch, tmp_path):
         raise RuntimeError("Library libcublas.so.12 is not found")
 
     monkeypatch.setattr(engine, "translate_batch", refuse)
-    with pytest.raises(ModelError, match="GPU.*libcublas"):
+    with pytest.raises(ModelError, match=r"GPU \(RuntimeError\)") as raised:
         translator.translate(["一。"])
+    # The message is shown and logged, so it may not repeat what the engine said.
+    assert "libcublas" not in str(raised.value)
+    assert "libcublas" in str(raised.value.__cause__)
     assert settings["device"] == "cuda"
 
 

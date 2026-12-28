@@ -1,5 +1,6 @@
 """Cover source text and draw its translation in place, with Qt painting."""
 
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -8,6 +9,7 @@ from PySide6.QtCore import QPointF, QRect
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QGuiApplication, QImage, QPainter
 
 from image_translator.blocks import BlockStatus, Box, TextBlock
+from image_translator.log import get_logger
 
 FONT_FAMILY = "Noto Sans"
 MAX_FONT_PX = 48
@@ -17,6 +19,8 @@ MAX_GROWTH = 1.5
 ELLIPSIS = "…"
 
 Color = tuple[int, int, int]
+
+_logger = get_logger(__name__)
 
 
 @dataclass(frozen=True)
@@ -36,10 +40,14 @@ def sample_background(image: np.ndarray, box: Box) -> Color:
     outer = Box(
         box.left - RING_PX, box.top - RING_PX, box.right + RING_PX, box.bottom + RING_PX
     ).clamped(width, height)
-    ring = np.zeros((height, width), dtype=bool)
-    ring[outer.top : outer.bottom, outer.left : outer.right] = True
-    ring[inner.top : inner.bottom, inner.left : inner.right] = False
-    pixels = image[ring]
+    # The mask covers only the crop, so its cost does not grow with the image.
+    crop = image[outer.top : outer.bottom, outer.left : outer.right]
+    ring = np.ones(crop.shape[:2], dtype=bool)
+    ring[
+        inner.top - outer.top : inner.bottom - outer.top,
+        inner.left - outer.left : inner.right - outer.left,
+    ] = False
+    pixels = crop[ring]
     if not pixels.size:
         pixels = image[inner.top : inner.bottom, inner.left : inner.right].reshape(-1, 3)
     red, green, blue = np.median(pixels, axis=0)
@@ -50,12 +58,13 @@ def fit_text(text: str, box: Box, image_width: int, image_height: int) -> Fitted
     """Choose a font size for text in a box, growing the box or eliding only if needed."""
     _require_gui_application()
     box = box.clamped(image_width, image_height)
-    size = _largest_whole_word_size(text, box)
+    size = _largest_size(text, box, break_words=False)
     if size is not None:
         return FittedText(text, box, size, elided=False)
     # Words are broken only here, where a word is too wide even at the minimum size.
-    if _fits(text, box, MIN_FONT_PX, break_words=True):
-        return FittedText(text, box, MIN_FONT_PX, elided=False)
+    size = _largest_size(text, box, break_words=True)
+    if size is not None:
+        return FittedText(text, box, size, elided=False)
     grown = _grown(box, image_width, image_height)
     if _fits(text, grown, MIN_FONT_PX, break_words=True):
         return FittedText(text, grown, MIN_FONT_PX, elided=False)
@@ -65,17 +74,34 @@ def fit_text(text: str, box: Box, image_width: int, image_height: int) -> Fitted
 def render_overlay(image: np.ndarray, blocks: list[TextBlock]) -> np.ndarray:
     """Return a copy of the image with each translated block's English drawn over it."""
     _require_gui_application()
+    start = time.perf_counter()
     height, width = image.shape[:2]
-    drawable = [block for block in blocks if _is_drawable(block, width, height)]
+    # Numbered as in the list given, which is how the pipeline's log names them.
+    numbered = [
+        (number, block)
+        for number, block in enumerate(blocks, 1)
+        if _is_drawable(block, width, height)
+    ]
+    drawable = [block for _, block in numbered]
     canvas = _to_canvas(image)
     painter = QPainter(canvas)
     backgrounds = [_cover(painter, image, block.text_box) for block in drawable]
     # A second pass, so that no cover can erase an earlier translation.
-    for block, background in zip(drawable, backgrounds, strict=True):
+    for (number, block), background in zip(numbered, backgrounds, strict=True):
         fitted = fit_text(block.translation, block.layout_box, width, height)
+        _log_fit(number, fitted, block.layout_box.clamped(width, height))
         _draw_text(painter, fitted, _text_color(background))
     painter.end()
-    return _to_array(canvas)
+    rendered = _to_array(canvas)
+    _logger.info("Drew %d translations in %.2f s.", len(drawable), time.perf_counter() - start)
+    return rendered
+
+
+def _log_fit(number: int, fitted: FittedText, layout_box: Box) -> None:
+    """Describe how one block's English was fitted, without the English."""
+    grown = ", box grown" if fitted.box != layout_box else ""
+    elided = ", text elided" if fitted.elided else ""
+    _logger.debug("Block %d: font %d px%s%s", number, fitted.font_px, grown, elided)
 
 
 def _require_gui_application() -> None:
@@ -165,10 +191,10 @@ def _largest_passing(low: int, high: int, passes: Callable[[int], bool]) -> int 
     return best
 
 
-def _largest_whole_word_size(text: str, box: Box) -> int | None:
-    """Return the largest font size at which text fits without breaking a word."""
+def _largest_size(text: str, box: Box, break_words: bool) -> int | None:
+    """Return the largest font size at which text fits, or None if not even the smallest."""
     return _largest_passing(
-        MIN_FONT_PX, MAX_FONT_PX, lambda size: _fits(text, box, size, break_words=False)
+        MIN_FONT_PX, MAX_FONT_PX, lambda size: _fits(text, box, size, break_words)
     )
 
 
@@ -206,8 +232,9 @@ def _luminance(color: Color) -> float:
 
 
 def _text_color(background: Color) -> QColor:
-    """Return white for dark backgrounds and black for light ones."""
-    return QColor("white") if _luminance(background) < 0.5 else QColor("black")
+    """Return black or white, whichever has the higher contrast ratio with the background."""
+    lightness = _luminance(background) + 0.05
+    return QColor("white") if 1.05 / lightness > lightness / 0.05 else QColor("black")
 
 
 def _qt_rect(box: Box) -> QRect:

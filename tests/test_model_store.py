@@ -467,8 +467,10 @@ def test_failed_conversion_leaves_no_model(
 
     monkeypatch.setattr(model_store, "_convert", fail)
     serve_opus(server, monkeypatch, opus_zip())
-    with pytest.raises(ModelError, match="converter broke"):
+    with pytest.raises(ModelError, match=r"convert.*\(RuntimeError\)") as raised:
         store.ensure_opus()
+    assert "converter broke" not in str(raised.value)
+    assert "converter broke" in str(raised.value.__cause__)
     assert [path for path in leftovers(store) if path.is_dir()] == []
 
 

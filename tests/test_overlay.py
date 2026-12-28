@@ -1,5 +1,7 @@
 """Tests for the overlay renderer."""
 
+import logging
+import tracemalloc
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -7,7 +9,13 @@ import pytest
 from PySide6.QtGui import QGuiApplication
 
 from image_translator.blocks import BlockStatus, Box, TextBlock
-from image_translator.overlay import fit_text, render_overlay, sample_background
+from image_translator.overlay import (
+    _fits,
+    _text_color,
+    fit_text,
+    render_overlay,
+    sample_background,
+)
 
 WHITE = (255, 255, 255)
 BLACK = (0, 0, 0)
@@ -166,17 +174,21 @@ def test_long_word_wraps_inside_narrow_box(qapp):
     """A word wider than the box is broken, and no ink leaves the box."""
     box = Box(80, 30, 120, 230)
     fitted = fit_text("Congratulations", box, 200, 260)
-    assert (fitted.text, fitted.box, fitted.font_px, fitted.elided) == (
-        "Congratulations",
-        box,
-        10,
-        False,
-    )
+    assert (fitted.text, fitted.box, fitted.elided) == ("Congratulations", box, False)
     image = solid(200, 260)
     result = render_overlay(image, [block(box, "Congratulations")])
     assert outside_unchanged(image, result, box)
     rows = np.nonzero(np.any(result != 255, axis=2))[0]
     assert rows.max() - rows.min() > fitted.font_px  # more than one line
+
+
+def test_broken_word_uses_the_largest_size_that_fits(qapp):
+    """Once a word has to be broken, the font is not dropped to the minimum."""
+    box = Box(80, 30, 120, 230)
+    fitted = fit_text("Congratulations", box, 200, 260)
+    assert fitted.font_px > 10
+    assert _fits("Congratulations", box, fitted.font_px, break_words=True)
+    assert not _fits("Congratulations", box, fitted.font_px + 1, break_words=True)
 
 
 def test_word_that_fits_at_a_smaller_size_is_not_broken(qapp):
@@ -248,3 +260,37 @@ def test_missing_gui_application_is_reported(monkeypatch):
         render_overlay(solid(100, 60), [block(Box(20, 20, 80, 40))])
     with pytest.raises(RuntimeError, match="QGuiApplication"):
         fit_text("Hello", Box(0, 0, 100, 40), 100, 40)
+
+
+@pytest.mark.parametrize(
+    ("background", "ink"), [((150, 150, 150), BLACK), (NAVY, WHITE), ((100, 100, 100), WHITE)]
+)
+def test_text_color_has_the_higher_contrast(background, ink):
+    """Mid grays take whichever of black and white stands out more."""
+    assert _text_color(background).getRgb()[:3] == ink
+
+
+def test_background_sampling_allocates_only_around_the_box():
+    """A small box on a large page does not cost a page-sized mask."""
+    image = solid(4000, 4000, YELLOW)
+    tracemalloc.start()
+    try:
+        assert sample_background(image, Box(100, 100, 200, 130)) == YELLOW
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 1_000_000
+
+
+def test_drawing_details_are_logged_by_block_number(qapp, caplog):
+    """Font size, growth and eliding are given for each block, without its text."""
+    blocks = [
+        block(Box(10, 10, 110, 40), status=BlockStatus.NOT_JAPANESE),
+        block(Box(10, 50, 70, 70), LONG_TEXT),
+    ]
+    with caplog.at_level(logging.DEBUG, logger="image_translator"):
+        render_overlay(solid(200, 100), blocks)
+    (line,) = [m for m in caplog.messages if m.startswith("Block ")]
+    assert line == "Block 2: font 10 px, box grown, text elided"
+    assert any(m.startswith("Drew 1 translations in ") for m in caplog.messages)
+    assert "quick" not in caplog.text

@@ -291,7 +291,7 @@ def _build_opus(archive: Path, directory: Path) -> None:
         # The converter raises many unrelated types.
         except Exception as error:
             raise ModelError(
-                f"Could not convert the translation model ({error}). "
+                f"Could not convert the translation model ({type(error).__name__}). "
                 "Check the free disk space and try again."
             ) from error
         if directory.exists():

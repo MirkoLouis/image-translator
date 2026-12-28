@@ -5,6 +5,7 @@ description = "Local Japanese-to-English translator for screenshots and manga pa
 requires-python = ">=3.14"
 dependencies = [
     "ctranslate2==4.9.5",
+    "llama-cpp-python==0.3.38",
     "numpy==2.5.5",
     "onnxruntime==1.32.0",
     "pillow==13.0.0",
@@ -26,7 +27,6 @@ pythonpath = ["benchmarks"]
 addopts = "--basetemp=.pytest_tmp"
 markers = [
     "models: needs the downloaded models; fails when they are missing",
-    "lfm2: needs the lfm2 dependency group (uv run --group lfm2)",
 ]
 
 [dependency-groups]
@@ -36,9 +36,6 @@ dev = [
     "pytest-qt==4.5.0",
     "pytest-xdist>=3.9.0",
     "ruff>=0.17.8",
-]
-lfm2 = [
-    "llama-cpp-python==0.3.38",
 ]
 
 [tool.ruff]

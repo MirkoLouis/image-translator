@@ -68,8 +68,10 @@ class OpusTranslator:
         except (RuntimeError, ValueError) as error:
             if self._device != "cuda":
                 raise
+            # The engine's message is left out, as it could quote what was being translated.
             raise ModelError(
-                f"The translation model could not use the GPU ({error}). Use the CPU instead."
+                f"The translation model could not use the GPU ({type(error).__name__}). "
+                "Use the CPU instead."
             ) from error
 
 

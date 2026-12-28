@@ -10,7 +10,7 @@ import pytest
 import run_benchmark
 from PIL import Image
 
-from image_translator import model_catalog
+from image_translator import model_catalog, options
 from image_translator.model_store import ModelStore
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -381,6 +381,7 @@ def test_fast_candidate_is_the_v4_reader_with_a_limited_detector(monkeypatch):
     run_benchmark.build_reader("v4-fast", None, None)
     assert calls == [((None, "v4", None), {}), ((None, "v4", None), {"max_detection_side": 1280})]
     assert "1280" in run_benchmark.DESCRIPTIONS["v4-fast"]
+    assert run_benchmark.FAST_DETECTION_SIDE is options.FAST_DETECTION_SIDE
 
 
 def test_fast_candidate_is_the_last_text_source(tmp_path, folders, models_present):

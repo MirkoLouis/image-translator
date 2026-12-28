@@ -1,6 +1,7 @@
 """Safe decoding of untrusted image files and bytes into RGB arrays."""
 
 import io
+import logging
 from pathlib import Path
 
 import numpy as np
@@ -9,6 +10,9 @@ from PIL import Image, ImageOps
 MAX_FILE_BYTES = 50 * 1024 * 1024
 MAX_PIXELS = 50_000_000
 ALLOWED_FORMATS = ("PNG", "JPEG", "WEBP", "BMP")
+
+# log.py imports this module for its error type, so it cannot be imported back.
+_logger = logging.getLogger(__name__)
 
 _TOO_LARGE_FILE = "The image is larger than 50 MB."
 _TOO_MANY_PIXELS = "The image has more than 50 megapixels."
@@ -56,7 +60,15 @@ def _decode(data: bytes) -> np.ndarray:
         if width * height > MAX_PIXELS:
             raise ImageLoadError(_TOO_MANY_PIXELS)
         image.load()
-        return np.array(_to_rgb(ImageOps.exif_transpose(image)))
+        pixels = np.array(_to_rgb(ImageOps.exif_transpose(image)))
+        _logger.info(
+            "Image loaded: %s, %dx%d pixels, %d bytes.",
+            image.format,
+            pixels.shape[1],
+            pixels.shape[0],
+            len(data),
+        )
+        return pixels
 
 
 def _to_rgb(image: Image.Image) -> Image.Image:

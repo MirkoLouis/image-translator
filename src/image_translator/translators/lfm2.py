@@ -10,9 +10,8 @@ SYSTEM_PROMPT = "Translate to English."
 CONTEXT_TOKENS = 2048
 MAX_TOKENS = 256
 THREADS = 6
-INSTALL_MESSAGE = (
-    "The LFM2 translator is not installed. Run: uv sync --group lfm2, "
-    "then start with: uv run --group lfm2"
+IMPORT_MESSAGE = (
+    "llama-cpp-python could not be loaded, so the LFM2 translator is unavailable. Run: uv sync"
 )
 
 
@@ -20,11 +19,13 @@ class Lfm2Translator:
     """Translation of each text as its own chat request."""
 
     def __init__(self, store: ModelStore) -> None:
-        """Load the model on the CPU; llama-cpp-python is an optional install."""
+        """Load the model on the CPU."""
+        # Imported here so that only choosing this translator pays for loading llama.cpp.
         try:
             import llama_cpp
-        except ImportError as error:
-            raise ModelError(INSTALL_MESSAGE) from error
+        # A broken shared library raises OSError or RuntimeError instead of ImportError.
+        except (ImportError, OSError, RuntimeError) as error:
+            raise ModelError(IMPORT_MESSAGE) from error
         path = store.ensure(model_catalog.LFM2_GGUF)
         # llama.cpp prints some load messages even with verbose=False.
         with open(os.devnull, "w") as sink, contextlib.redirect_stderr(sink):
@@ -35,6 +36,10 @@ class Lfm2Translator:
                 n_threads_batch=THREADS,
                 verbose=False,
             )
+
+    def close(self) -> None:
+        """Free the model's native memory now instead of at garbage collection."""
+        self._model.close()
 
     def translate(self, texts: list[str]) -> list[str | None]:
         """Translate each text; None if it is blank or cannot be translated whole."""

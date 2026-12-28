@@ -203,6 +203,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "ctranslate2" },
+    { name = "llama-cpp-python" },
     { name = "numpy" },
     { name = "onnxruntime" },
     { name = "pillow" },
@@ -219,13 +220,11 @@ dev = [
     { name = "pytest-xdist" },
     { name = "ruff" },
 ]
-lfm2 = [
-    { name = "llama-cpp-python" },
-]
 
 [package.metadata]
 requires-dist = [
     { name = "ctranslate2", specifier = "==4.9.5" },
+    { name = "llama-cpp-python", specifier = "==0.3.38" },
     { name = "numpy", specifier = "==2.5.5" },
     { name = "onnxruntime", specifier = "==1.32.0" },
     { name = "pillow", specifier = "==13.0.0" },
@@ -242,7 +241,6 @@ dev = [
     { name = "pytest-xdist", specifier = ">=3.9.0" },
     { name = "ruff", specifier = ">=0.17.8" },
 ]
-lfm2 = [{ name = "llama-cpp-python", specifier = "==0.3.38" }]
 
 [[package]]
 name = "iniconfig"

@@ -28,6 +28,10 @@ class _FakeLlama:
         self.events = []
         self.replies = {}
 
+    def close(self):
+        """Note that the memory was freed."""
+        self.events.append("close")
+
     def reset(self):
         """Note that the state was cleared."""
         self.events.append("reset")
@@ -102,15 +106,21 @@ def test_unusable_reply_becomes_none(monkeypatch, reply):
     assert translator.translate(["一", "二", "三"]) == ["<一>", None, "<三>"]
 
 
-def test_missing_package_names_the_dependency_group(monkeypatch):
-    """Without llama-cpp-python the message says how to install it."""
+def test_missing_package_is_explained(monkeypatch):
+    """A failed import of llama-cpp-python is a ModelError that says how to repair it."""
     monkeypatch.setitem(sys.modules, "llama_cpp", None)
-    with pytest.raises(ModelError, match="--group lfm2"):
+    with pytest.raises(ModelError, match="llama-cpp-python could not be loaded.*uv sync"):
         Lfm2Translator(_FakeStore())
 
 
+def test_close_frees_the_model(monkeypatch):
+    """The native memory is released on request."""
+    translator, model = _translator(monkeypatch)
+    translator.close()
+    assert model.events == ["close"]
+
+
 @pytest.mark.models
-@pytest.mark.lfm2
 def test_lfm2_translates():
     """The real model translates a simple sentence."""
     translator = Lfm2Translator(ModelStore(allow_download=False))
@@ -119,7 +129,6 @@ def test_lfm2_translates():
 
 
 @pytest.mark.models
-@pytest.mark.lfm2
 def test_lfm2_earlier_text_does_not_change_a_translation():
     """A text reads the same alone and after another text."""
     translator = Lfm2Translator(ModelStore(allow_download=False))

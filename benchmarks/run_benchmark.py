@@ -31,6 +31,7 @@ from image_translator import model_catalog
 from image_translator.blocks import Box, ImageType
 from image_translator.image_loading import ImageLoadError, load_image_file
 from image_translator.model_store import DOWNLOAD_COMMAND, ModelError, ModelStore
+from image_translator.options import FAST_DETECTION_SIDE
 from image_translator.readers.manga import MangaReader
 from image_translator.readers.onnx_session import INTRA_OP_THREADS
 from image_translator.readers.screenshot import ScreenshotReader
@@ -47,7 +48,6 @@ TRANSLATORS = ("opus", "lfm2")
 # The essential candidates always run; the budget only decides whether the later ones start.
 ESSENTIAL = ("v4", "large", *TRANSLATORS)
 ORDER = (*ESSENTIAL, "v4-fast", "small", "v5", "v6")
-FAST_DETECTION_SIDE = 1280
 # What each candidate loads; OPUS-MT is a converted directory and is checked apart.
 _MANGA_OCR_FILES = (
     model_catalog.MANGA_ENCODER,
@@ -217,7 +217,8 @@ def _load_translator(name: str, device: str, warm_up: list[str]) -> tuple[float,
         translator.translate(warm_up)
     except ModelError as error:
         if wants_gpu:
-            raise GpuUnavailable(str(error)) from error
+            # The report already holds the texts, so the engine's own message may be shown.
+            raise GpuUnavailable(f"{error} Cause: {error.__cause__}") from error
         raise
     if wants_gpu and translator._engine.device != "cuda":
         raise GpuUnavailable(f"CTranslate2 is running on {translator._engine.device}")
