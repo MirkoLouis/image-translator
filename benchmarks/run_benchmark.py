@@ -39,14 +39,20 @@ from image_translator.translators.opus import OpusTranslator
 
 BENCHMARKS = Path(__file__).resolve().parent
 # The first reader of each type feeds the translators; the others are its fallbacks.
-READERS = {ImageType.SCREENSHOT: ("v4", "v5", "v6"), ImageType.MANGA: ("large", "small")}
+READERS = {
+    ImageType.SCREENSHOT: ("v4", "v5", "v6", "v4-fast"),
+    ImageType.MANGA: ("large", "small"),
+}
 TRANSLATORS = ("opus", "lfm2")
-# Both image types and both translators come first, before the budget can run out.
-ORDER = ("v4", "large", "opus", "lfm2", "small", "v5", "v6")
+# The essential candidates always run; the budget only decides whether the later ones start.
+ESSENTIAL = ("v4", "large", *TRANSLATORS)
+ORDER = (*ESSENTIAL, "v4-fast", "small", "v5", "v6")
+FAST_DETECTION_SIDE = 1280
 DESCRIPTIONS = {
     "v4": "screenshot reader, PP-OCRv4 Japanese recognizer",
     "v5": "screenshot reader, PP-OCRv5 recognizer",
     "v6": "screenshot reader, PP-OCRv6 recognizer",
+    "v4-fast": f"v4 with the detector's long side limited to {FAST_DETECTION_SIDE} px",
     "large": "manga reader, large bubble detector with manga-ocr",
     "small": "manga reader, small bubble detector with manga-ocr",
     "opus": "OPUS-MT translator",
@@ -64,6 +70,7 @@ COLORS = {
     "v4": (220, 0, 0),
     "v5": (0, 140, 0),
     "v6": (0, 60, 220),
+    "v4-fast": (170, 0, 170),
     "large": (220, 0, 0),
     "small": (0, 60, 220),
 }
@@ -114,6 +121,8 @@ class Result:
 
 def build_reader(name: str, store: ModelStore, providers: list[str] | None):
     """Load the screenshot or manga reader that a candidate name stands for."""
+    if name == "v4-fast":
+        return ScreenshotReader(store, "v4", providers, max_detection_side=FAST_DETECTION_SIDE)
     if name in READERS[ImageType.SCREENSHOT]:
         return ScreenshotReader(store, name, providers)
     return MangaReader(store, name, providers)
@@ -327,6 +336,8 @@ class Benchmark:
     work_dir: Path
     worker_command: list[str]
     results: dict[str, Result] = field(default_factory=dict)
+    # CPU readings that only supply the translators when no reader ran on the GPU.
+    cpu_texts: dict[ImageType, Result] = field(default_factory=dict)
     started_at: float | None = None
 
     def run(self) -> None:
@@ -338,11 +349,34 @@ class Benchmark:
                 self._find_feeders()
             self._start(name)
 
+    def _source(self, image_type: ImageType) -> tuple[str, Result] | None:
+        """The reader name and result that supply the translators for one image type."""
+        for name in READERS[image_type]:
+            if name in self.results and self.results[name].ok:
+                return name, self.results[name]
+        on_cpu = self.cpu_texts.get(image_type)
+        if on_cpu and on_cpu.ok:
+            return READERS[image_type][0], on_cpu
+        return None
+
     def feeder(self, image_type: ImageType) -> str | None:
         """The reader whose text is translated for one image type."""
-        return next(
-            (n for n in READERS[image_type] if n in self.results and self.results[n].ok), None
-        )
+        source = self._source(image_type)
+        return source[0] if source else None
+
+    def read_on_cpu(self, image_type: ImageType) -> bool:
+        """Whether that text comes from the CPU stand-in rather than a candidate."""
+        source = self._source(image_type)
+        return bool(source) and source[1] is self.cpu_texts.get(image_type)
+
+    def source_label(self, image_type: ImageType) -> str:
+        """The feeding reader as the report names it."""
+        suffix = " on the CPU" if self.read_on_cpu(image_type) else ""
+        return f"{self.feeder(image_type)}{suffix}"
+
+    def fed_blocks(self, image_type: ImageType, key: str) -> list[dict]:
+        """The blocks of one image whose text is translated."""
+        return self._source(image_type)[1].data["images"][key]["blocks"]
 
     def _find_feeders(self) -> None:
         """Where a type has no successful reader yet, try its other readers now."""
@@ -351,7 +385,20 @@ class Benchmark:
                 if self.feeder(image_type):
                     break
                 if name not in self.results:
-                    self._start(name)
+                    # The translators must not be stopped by the budget, so nor can this.
+                    self._start(name, required=True)
+        if self.device == "cuda" and not any(self.feeder(kind) for kind in ImageType):
+            self._read_on_cpu()
+
+    def _read_on_cpu(self) -> None:
+        """No reader ran on the GPU, so read each type's text on the CPU, only to translate it."""
+        for image_type, names in READERS.items():
+            if image_type in self.cpu_texts:
+                continue
+            name = names[0]
+            result = self._run_process(name, self._inputs(name), "cpu", f"{name}-cpu-text")
+            self.cpu_texts[image_type] = result
+            self._announce(f"{name} on the CPU (text only)", result)
 
     def _inputs(self, name: str) -> dict:
         """What a candidate works on: image paths, or the texts read from each image."""
@@ -362,15 +409,19 @@ class Benchmark:
             feeder = self.feeder(picture.image_type)
             if not feeder:
                 continue
-            blocks = self.results[feeder].data["images"][picture.key]["blocks"]
+            blocks = self.fed_blocks(picture.image_type, picture.key)
             if blocks:
                 texts[picture.key] = [block["text"] for block in blocks]
         return texts
 
-    def _start(self, name: str) -> None:
+    def _elapsed(self) -> float:
+        """Seconds since the first candidate started."""
+        return time.monotonic() - self.started_at if self.started_at is not None else 0
+
+    def _start(self, name: str, required: bool = False) -> None:
         """Run one candidate unless there is a reason not to, and record the outcome."""
-        elapsed = time.monotonic() - self.started_at if self.started_at is not None else 0
-        if not self.full and self.started_at is not None and elapsed > BUDGET_SECONDS:
+        optional = not (self.full or required or name in ESSENTIAL)
+        if optional and self.started_at is not None and self._elapsed() > BUDGET_SECONDS:
             self._record(name, Result(f"not run: {BUDGET_SECONDS} s budget used up (use --full)"))
             return
         if name in TRANSLATORS and not any(self.feeder(kind) for kind in ImageType):
@@ -382,14 +433,14 @@ class Benchmark:
             return
         if self.started_at is None:
             self.started_at = time.monotonic()
-        self._record(name, self._run_process(name, inputs))
+        self._record(name, self._run_process(name, inputs, self.device, name))
 
-    def _run_process(self, name: str, inputs: dict) -> Result:
+    def _run_process(self, name: str, inputs: dict, device: str, stem: str) -> Result:
         """Run one candidate in its own process and watch its memory."""
-        job, output, log = (self.work_dir / f"{name}{end}" for end in (".job", ".out", ".log"))
+        job, output, log = (self.work_dir / f"{stem}{end}" for end in (".job", ".out", ".log"))
         description = {
             "candidate": name,
-            "device": self.device,
+            "device": device,
             "inputs": inputs,
             "output": str(output),
         }
@@ -409,7 +460,7 @@ class Benchmark:
                 raise
         if process.returncode == 0 and output.is_file():
             data = json.loads(output.read_text(encoding="utf-8"))
-            cpu_only = name == "lfm2" and self.device == "cuda"
+            cpu_only = name == "lfm2" and device == "cuda"
             return Result("ok (CPU only)" if cpu_only else "ok", data, peak)
         stderr_tail = _tail(log)
         status = _failure_status(process.returncode, stderr_tail)
@@ -418,9 +469,12 @@ class Benchmark:
     def _record(self, name: str, result: Result) -> None:
         """Keep a result and print the running total, without any recognized text."""
         self.results[name] = result
-        elapsed = time.monotonic() - self.started_at if self.started_at is not None else 0
+        self._announce(name, result)
+
+    def _announce(self, label: str, result: Result) -> None:
+        """Print the running total and one outcome."""
         status = "failed (see the report)" if result.failed else result.status
-        print(f"[{elapsed:6.1f} s] {name}: {status}", flush=True)
+        print(f"[{self._elapsed():6.1f} s] {label}: {status}", flush=True)
 
 
 # Report and box images.
@@ -480,7 +534,8 @@ def draw_boxes(image: np.ndarray, readings: dict[str, list[dict]], output: Path)
                 bottom + legend_height + grow,
             )
             draw.rectangle(corners, outline=color, width=2)
-            position = [corners[:2], (corners[2], corners[1]), (corners[0], corners[3])][index]
+            top_right, bottom_left = (corners[2], corners[1]), (corners[0], corners[3])
+            position = [corners[:2], top_right, bottom_left, corners[2:]][index]
             label = draw.textbbox(position, str(number), font=font)
             draw.rectangle(label, fill=color)
             draw.text(position, str(number), fill="white", font=font)
@@ -503,7 +558,12 @@ def _settings_section(benchmark: Benchmark) -> list[str]:
     for package in packages:
         with suppress(ImportError):
             versions.append(f"{package} {version(package)}")
-    budget = "none (--full)" if benchmark.full else f"{BUDGET_SECONDS} s"
+    budget = "none (--full)"
+    if not benchmark.full:
+        budget = (
+            f"{BUDGET_SECONDS} s; {', '.join(ESSENTIAL[:-1])} and {ESSENTIAL[-1]} always run, "
+            "and the budget only decides whether later candidates start"
+        )
     return [
         "## Machine and settings",
         "",
@@ -540,10 +600,15 @@ def _candidates_section(benchmark: Benchmark) -> list[str]:
     rows = [_candidate_row(name, benchmark.results[name]) for name in ORDER]
     lines = ["## Candidates", "", *_table(header, rows), ""]
     for image_type in ImageType:
-        feeder = benchmark.feeder(image_type)
-        source = f"read by {feeder}" if feeder else "from no reader, as none succeeded"
+        source = "from no reader, as none succeeded"
+        if benchmark.feeder(image_type):
+            source = f"read by {benchmark.source_label(image_type)}"
+        if benchmark.read_on_cpu(image_type):
+            source += ", as no reader ran on the GPU"
         lines.append(f"- {image_type.title()} text given to the translators: {source}.")
-    for name, result in benchmark.results.items():
+    failures = list(benchmark.results.items())
+    failures += [(f"{READERS[k][0]} on the CPU", r) for k, r in benchmark.cpu_texts.items()]
+    for name, result in failures:
         if result.stderr_tail:
             lines += ["", f"### Why {name} failed", "", *_code_block(result.stderr_tail)]
     skipped = [name for name in ORDER if benchmark.results[name].status.startswith("not run")]
@@ -597,10 +662,21 @@ def _align(readings: dict[str, list[dict]]) -> list[dict[str, tuple[int, dict]]]
     return rows
 
 
-def _difference_cell(row: dict, name: str) -> str:
+def _merged_into(row: dict, blocks: list[dict]) -> int | None:
+    """The number of a reader's block that also covers what others split into this row."""
+    boxes = [Box(*block["box"]) for _, block in row.values()]
+    for number, block in enumerate(blocks, 1):
+        box = Box(*block["box"])
+        if any(box.overlap_ratio(other) > MATCH_OVERLAP_RATIO for other in boxes):
+            return number
+    return None
+
+
+def _difference_cell(row: dict, name: str, blocks: list[dict]) -> str:
     """One reader's block in a comparison row."""
     if name not in row:
-        return "(no block)"
+        merged = _merged_into(row, blocks)
+        return "(no block)" if merged is None else f"part of {merged}"
     number, block = row[name]
     return f"{number}: {escape_markdown(block['text'])} ({block['confidence']:.2f})"
 
@@ -610,7 +686,7 @@ def _differences(readings: dict[str, list[dict]]) -> list[str]:
     if len(readings) < 2:
         return ["Fewer than two readers succeeded, so there is nothing to compare."]
     rows = [
-        [_difference_cell(row, name) for name in readings]
+        [_difference_cell(row, name, blocks) for name, blocks in readings.items()]
         for row in _align(readings)
         if len(row) < len(readings) or len({block["text"] for _, block in row.values()}) > 1
     ]
@@ -623,12 +699,12 @@ def _image_section(
     benchmark: Benchmark, picture: Picture, readings: dict[str, list[dict]], box_name: str
 ) -> list[str]:
     """Everything the report says about one image."""
-    feeder = benchmark.feeder(picture.image_type)
+    kind = picture.image_type
     lines = [f"### {escape_markdown(picture.name)}", "", f"[Boxes]({quote(box_name)})", ""]
-    if not feeder:
+    if not benchmark.feeder(kind):
         return [*lines, "No reader succeeded."]
-    lines += [f"Text read by {feeder}:", ""]
-    lines += _translation_table(benchmark, picture, readings[feeder])
+    lines += [f"Text read by {benchmark.source_label(kind)}:", ""]
+    lines += _translation_table(benchmark, picture, benchmark.fed_blocks(kind, picture.key))
     lines += ["", "How the readers differ:", "", *_differences(readings)]
     return lines
 
@@ -654,7 +730,12 @@ def write_report(
             if benchmark.results[name].ok
         }
         box_name = box_names[picture.key]
-        draw_boxes(arrays[picture.key], readings, results_dir / box_name)
+        drawn = dict(readings)
+        # The table's block numbers need boxes even when the text came from the CPU.
+        if benchmark.read_on_cpu(picture.image_type):
+            feeder = benchmark.feeder(picture.image_type)
+            drawn[feeder] = benchmark.fed_blocks(picture.image_type, picture.key)
+        draw_boxes(arrays[picture.key], drawn, results_dir / box_name)
         lines += ["", *_image_section(benchmark, picture, readings, box_name)]
     report = results_dir / "report.md"
     report.write_text("\n".join(lines) + "\n", encoding="utf-8")

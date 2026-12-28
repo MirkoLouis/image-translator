@@ -28,6 +28,7 @@ from image_translator.blocks import Box, TextBlock
 BROKEN = {broken!r}
 CRASHING = {crashing!r}
 PROVIDERS = {providers!r}
+OPUS_DEVICE = {opus_device!r}
 
 
 class FakeReader:
@@ -43,7 +44,7 @@ class FakeReader:
 class FakeTranslator:
     def __init__(self, name):
         self.name = name
-        self._engine = SimpleNamespace(device="cuda")
+        self._engine = SimpleNamespace(device=OPUS_DEVICE)
 
     def translate(self, texts):
         return [None if "v5" in text else f"{{self.name}} english" for text in texts]
@@ -83,7 +84,15 @@ def models_present(monkeypatch):
     monkeypatch.setattr(run_benchmark, "missing_models", list)
 
 
-def _run(tmp_path, folders, *options, broken=(), crashing=(), providers=("CPUExecutionProvider",)):
+def _run(
+    tmp_path,
+    folders,
+    *options,
+    broken=(),
+    crashing=(),
+    providers=("CPUExecutionProvider",),
+    opus_device="cuda",
+):
     """Run the benchmark with a fake worker; return the exit code and the report."""
     script = tmp_path / "fake_worker.py"
     script.write_text(
@@ -92,6 +101,7 @@ def _run(tmp_path, folders, *options, broken=(), crashing=(), providers=("CPUExe
             broken=tuple(broken),
             crashing=tuple(crashing),
             providers=list(providers),
+            opus_device=opus_device,
             secret=SECRET,
         ),
         encoding="utf-8",
@@ -182,7 +192,7 @@ def test_crashed_candidate_is_reported(tmp_path, folders, models_present):
 
 
 def test_full_run_reports_every_candidate(tmp_path, folders, models_present, capsys):
-    """All seven run in order; the text is in the report and never on the terminal."""
+    """All eight run in order; the text is in the report and never on the terminal."""
     code, report = _run(tmp_path, folders, "--full")
     assert code == 0
     output = capsys.readouterr()
@@ -193,7 +203,7 @@ def test_full_run_reports_every_candidate(tmp_path, folders, models_present, cap
         for line in output.out.splitlines()
         if line.startswith("[")
     ]
-    assert ran == ["v4", "large", "opus", "lfm2", "small", "v5", "v6"]
+    assert ran == ["v4", "large", "opus", "lfm2", "v4-fast", "small", "v5", "v6"]
     assert all(_status(report, name) == "ok" for name in ran)
     assert (
         f"| 1 | {SECRET}&lt;b&gt;x\\|y&lt;/b&gt; | 0.50 | opus english | lfm2 english |" in report
@@ -236,14 +246,26 @@ def test_damaged_image_is_listed_and_the_run_goes_on(tmp_path, folders, models_p
     assert "screenshot/bad.png" in report
 
 
-def test_budget_stops_new_candidates(tmp_path, folders, models_present, monkeypatch):
-    """After the budget nothing new starts, and the rest are listed."""
+def test_budget_stops_only_the_later_candidates(tmp_path, folders, models_present, monkeypatch):
+    """v4, large, opus and lfm2 always run; after the budget the rest are listed."""
     monkeypatch.setattr(run_benchmark, "BUDGET_SECONDS", 0)
     code, report = _run(tmp_path, folders)
     assert code == 0
-    assert _status(report, "v4") == "ok"
-    for name in ("large", "opus", "lfm2", "small", "v5", "v6"):
+    for name in ("v4", "large", "opus", "lfm2"):
+        assert _status(report, name) == "ok"
+    for name in ("v4-fast", "small", "v5", "v6"):
         assert _status(report, name).startswith("not run: 0 s budget")
+    assert "v4, large, opus and lfm2 always run" in report
+
+
+def test_budget_does_not_stop_a_fallback_the_translators_need(
+    tmp_path, folders, models_present, monkeypatch
+):
+    """A failed first reader must not let the budget leave the translators without text."""
+    monkeypatch.setattr(run_benchmark, "BUDGET_SECONDS", 0)
+    _, report = _run(tmp_path, folders, broken=["v4"])
+    assert _status(report, "opus") == "ok"
+    assert "Screenshot text given to the translators: read by v5." in report
 
 
 def test_full_ignores_the_budget(tmp_path, folders, models_present, monkeypatch):
@@ -264,7 +286,8 @@ def test_another_reader_feeds_the_translators_when_one_fails(tmp_path, folders, 
 
 def test_translators_are_not_run_without_a_reader(tmp_path, folders, models_present):
     """Nothing to translate is said, not hidden."""
-    code, report = _run(tmp_path, folders, "--full", broken=["v4", "v5", "v6", "large", "small"])
+    broken = ["v4", "v4-fast", "v5", "v6", "large", "small"]
+    code, report = _run(tmp_path, folders, "--full", broken=broken)
     assert code == 1
     assert _status(report, "opus") == "not run: no reader succeeded"
     assert _status(report, "lfm2") == "not run: no reader succeeded"
@@ -274,8 +297,42 @@ def test_cuda_fails_when_a_session_runs_on_the_cpu(tmp_path, folders, models_pre
     """A silent fallback to CPU is a failure."""
     code, report = _run(tmp_path, folders, "--full", "--device", "cuda")
     assert code == 1
-    for name in ("v4", "v5", "v6", "large", "small"):
+    for name in ("v4", "v4-fast", "v5", "v6", "large", "small"):
         assert _status(report, name) == "failed: GPU not available"
+
+
+def test_cuda_without_a_gpu_reader_reads_the_text_on_the_cpu(
+    tmp_path, folders, models_present, capsys
+):
+    """The translators still run, the report says where the text came from, readers stay failed."""
+    code, report = _run(tmp_path, folders, "--full", "--device", "cuda")
+    assert code == 1
+    assert _status(report, "v4") == "failed: GPU not available"
+    assert _status(report, "large") == "failed: GPU not available"
+    assert _status(report, "opus") == "ok"
+    assert _status(report, "lfm2") == "ok (CPU only)"
+    for kind, name in (("Screenshot", "v4"), ("Manga", "large")):
+        source = f"read by {name} on the CPU, as no reader ran on the GPU."
+        assert f"{kind} text given to the translators: {source}" in report
+        assert f"Text read by {name} on the CPU:" in report
+    assert "opus english" in report
+    assert not any(line.startswith("| v4 on the CPU") for line in report.splitlines())
+    output = capsys.readouterr()
+    assert SECRET not in output.out + output.err
+
+
+def test_cuda_still_requires_opus_on_the_gpu(tmp_path, folders, models_present):
+    """Text read on the CPU does not let the translator run there."""
+    _, report = _run(tmp_path, folders, "--full", "--device", "cuda", opus_device="cpu")
+    assert _status(report, "opus") == "failed: GPU not available"
+
+
+def test_cuda_says_when_the_cpu_text_reader_fails_too(tmp_path, folders, models_present):
+    """A failing text source is explained, and there is nothing to translate."""
+    broken = ["v4", "v4-fast", "v5", "v6", "large", "small"]
+    _, report = _run(tmp_path, folders, "--full", "--device", "cuda", broken=broken)
+    assert _status(report, "opus") == "not run: no reader succeeded"
+    assert "### Why v4 on the CPU failed" in report
 
 
 def test_cuda_lists_lfm2_as_cpu_only(tmp_path, folders, models_present):
@@ -287,6 +344,7 @@ def test_cuda_lists_lfm2_as_cpu_only(tmp_path, folders, models_present):
     assert _status(report, "v4") == "ok"
     assert _status(report, "opus") == "ok"
     assert _status(report, "lfm2") == "ok (CPU only)"
+    assert "on the CPU" not in report
 
 
 def test_one_cpu_session_is_enough_to_fail_the_gpu_check():
@@ -298,7 +356,7 @@ def test_one_cpu_session_is_enough_to_fail_the_gpu_check():
         run_benchmark.require_gpu([gpu, cpu])
 
 
-@pytest.mark.parametrize(("name", "count"), [("v4", 2), ("large", 3)])
+@pytest.mark.parametrize(("name", "count"), [("v4", 2), ("v4-fast", 2), ("large", 3)])
 @pytest.mark.models
 def test_sessions_of_finds_every_session(name, count):
     """The GPU check reaches the sessions inside the real readers."""
@@ -306,3 +364,59 @@ def test_sessions_of_finds_every_session(name, count):
     sessions = run_benchmark.sessions_of(reader)
     assert len(sessions) == count
     assert all(session.get_providers() == ["CPUExecutionProvider"] for session in sessions)
+
+
+def test_fast_candidate_is_the_v4_reader_with_a_limited_detector(monkeypatch):
+    """v4-fast differs from v4 only in the detector's side limit."""
+    calls = []
+    monkeypatch.setattr(
+        run_benchmark, "ScreenshotReader", lambda *args, **options: calls.append((args, options))
+    )
+    run_benchmark.build_reader("v4", None, None)
+    run_benchmark.build_reader("v4-fast", None, None)
+    assert calls == [((None, "v4", None), {}), ((None, "v4", None), {"max_detection_side": 1280})]
+    assert "1280" in run_benchmark.DESCRIPTIONS["v4-fast"]
+
+
+def test_fast_candidate_is_the_last_text_source(tmp_path, folders, models_present):
+    """v4-fast feeds the translators only when the other screenshot readers failed."""
+    _, report = _run(tmp_path, folders, "--full", broken=["v4", "v5", "v6"])
+    assert "Screenshot text given to the translators: read by v4-fast." in report
+    assert _status(report, "opus") == "ok"
+
+
+def test_four_readers_fit_on_one_box_image(tmp_path):
+    """Every screenshot reader gets its own colour and number position."""
+    picture = np.full((60, 120, 3), 255, np.uint8)
+    block = {"box": [10, 10, 100, 40], "text": "x", "confidence": 1.0}
+    names = run_benchmark.READERS[run_benchmark.ImageType.SCREENSHOT]
+    assert len({run_benchmark.COLORS[name] for name in names}) == 4
+    output = tmp_path / "boxes.png"
+    run_benchmark.draw_boxes(picture, {name: [block] for name in names}, output)
+    with Image.open(output) as drawn:
+        assert drawn.height > 60
+
+
+def _block(box, text):
+    """One block as the workers report it."""
+    return {"box": list(box), "text": text, "confidence": 0.9}
+
+
+@pytest.mark.parametrize("merged_first", [False, True])
+def test_a_block_split_by_one_reader_shows_the_merged_one(merged_first):
+    """Both halves point at the block that holds them instead of saying there is none."""
+    split = [_block((0, 0, 100, 20), "one"), _block((0, 30, 100, 50), "two")]
+    readings = {"v4": split, "v5": [_block((0, 0, 100, 50), "onetwo")]}
+    if merged_first:
+        readings = dict(reversed(readings.items()))
+    table = "\n".join(run_benchmark._differences(readings))
+    assert "part of 1" in table
+    assert "(no block)" not in table
+
+
+def test_a_block_nobody_else_saw_has_no_counterpart():
+    """Text found by one reader only is still shown as missing from the other."""
+    readings = {"v4": [_block((0, 0, 100, 20), "one")], "v5": [_block((0, 80, 100, 99), "two")]}
+    table = "\n".join(run_benchmark._differences(readings))
+    assert table.count("(no block)") == 2
+    assert "part of" not in table
