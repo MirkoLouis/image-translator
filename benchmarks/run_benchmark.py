@@ -48,6 +48,21 @@ TRANSLATORS = ("opus", "lfm2")
 ESSENTIAL = ("v4", "large", *TRANSLATORS)
 ORDER = (*ESSENTIAL, "v4-fast", "small", "v5", "v6")
 FAST_DETECTION_SIDE = 1280
+# What each candidate loads; OPUS-MT is a converted directory and is checked apart.
+_MANGA_OCR_FILES = (
+    model_catalog.MANGA_ENCODER,
+    model_catalog.MANGA_DECODER,
+    model_catalog.MANGA_VOCAB,
+)
+MODEL_FILES = {
+    "v4": (model_catalog.OCR_DET_V6, model_catalog.OCR_REC_V4),
+    "v5": (model_catalog.OCR_DET_V6, model_catalog.OCR_REC_V5),
+    "v6": (model_catalog.OCR_DET_V6, model_catalog.OCR_REC_V6),
+    "v4-fast": (model_catalog.OCR_DET_V6, model_catalog.OCR_REC_V4),
+    "large": (model_catalog.BUBBLE_LARGE, *_MANGA_OCR_FILES),
+    "small": (model_catalog.BUBBLE_SMALL, *_MANGA_OCR_FILES),
+    "lfm2": (model_catalog.LFM2_GGUF,),
+}
 DESCRIPTIONS = {
     "v4": "screenshot reader, PP-OCRv4 Japanese recognizer",
     "v5": "screenshot reader, PP-OCRv5 recognizer",
@@ -236,10 +251,18 @@ def run_worker(job_path: Path) -> int:
 # Parent process: finds the input, starts the candidates and collects their results.
 
 
-def find_pictures(images_dir: Path) -> list[Picture]:
-    """The images of both types; abort if either folder has none."""
+def _type_hint(types: tuple[ImageType, ...]) -> str:
+    """How to get past a missing folder when both types were asked for."""
+    if len(types) < 2:
+        return ""
+    choices = " or ".join(f"--type {image_type}" for image_type in types)
+    return f" To measure one type only, use {choices}."
+
+
+def find_pictures(images_dir: Path, types: tuple[ImageType, ...]) -> list[Picture]:
+    """The images of the selected types; abort if one of their folders has none."""
     pictures, empty = [], []
-    for image_type in ImageType:
+    for image_type in types:
         folder = images_dir / image_type
         files = sorted(
             path
@@ -253,11 +276,15 @@ def find_pictures(images_dir: Path) -> list[Picture]:
             for path in files
         ]
     if empty:
-        raise MissingInput(f"No images in: {', '.join(empty)}. Add images to each folder.")
+        raise MissingInput(
+            f"No images in: {', '.join(empty)}. Add images there.{_type_hint(types)}"
+        )
     return pictures
 
 
-def load_pictures(pictures: list[Picture]) -> tuple[dict[str, np.ndarray], list[tuple[str, str]]]:
+def load_pictures(
+    pictures: list[Picture], types: tuple[ImageType, ...]
+) -> tuple[dict[str, np.ndarray], list[tuple[str, str]]]:
     """Decode every image; return the readable ones and why the others are not."""
     arrays, unreadable = {}, []
     for picture in pictures:
@@ -267,23 +294,21 @@ def load_pictures(pictures: list[Picture]) -> tuple[dict[str, np.ndarray], list[
             unreadable.append((picture.name, str(error)))
     lacking = [
         image_type
-        for image_type in ImageType
+        for image_type in types
         if not any(p.image_type == image_type and p.key in arrays for p in pictures)
     ]
     if lacking:
         folders = ", ".join(str(pictures[0].path.parents[1] / kind) for kind in lacking)
-        raise MissingInput(f"No readable images in: {folders}.")
+        raise MissingInput(f"No readable images in: {folders}.{_type_hint(types)}")
     return arrays, unreadable
 
 
-def missing_models() -> list[str]:
-    """Messages for every model that is absent or damaged; nothing is downloaded."""
+def missing_models(types: tuple[ImageType, ...]) -> list[str]:
+    """Names of the selected candidates' absent or damaged models; nothing is downloaded."""
     store = ModelStore(allow_download=False)
     problems = []
-    for file in model_catalog.ALL_FILES:
-        # The zip is only the source of the converted model, checked below.
-        if file == model_catalog.OPUS_ZIP:
-            continue
+    candidates = [name for image_type in types for name in READERS[image_type]] + ["lfm2"]
+    for file in dict.fromkeys(file for name in candidates for file in MODEL_FILES[name]):
         try:
             store.ensure(file)
         except ModelError:
@@ -335,6 +360,7 @@ class Benchmark:
     full: bool
     work_dir: Path
     worker_command: list[str]
+    types: tuple[ImageType, ...] = tuple(ImageType)
     results: dict[str, Result] = field(default_factory=dict)
     # CPU readings that only supply the translators when no reader ran on the GPU.
     cpu_texts: dict[ImageType, Result] = field(default_factory=dict)
@@ -345,9 +371,24 @@ class Benchmark:
         for name in ORDER:
             if name in self.results:
                 continue
+            unselected = self._unselected_type(name)
+            if unselected:
+                self._record(name, Result(f"not run: {unselected} not selected"))
+                continue
             if name in TRANSLATORS:
                 self._find_feeders()
             self._start(name)
+
+    def _unselected_type(self, name: str) -> ImageType | None:
+        """The image type of a reader that is left out of this run."""
+        return next(
+            (
+                image_type
+                for image_type, names in READERS.items()
+                if name in names and image_type not in self.types
+            ),
+            None,
+        )
 
     def _source(self, image_type: ImageType) -> tuple[str, Result] | None:
         """The reader name and result that supply the translators for one image type."""
@@ -380,22 +421,22 @@ class Benchmark:
 
     def _find_feeders(self) -> None:
         """Where a type has no successful reader yet, try its other readers now."""
-        for image_type, names in READERS.items():
-            for name in names:
+        for image_type in self.types:
+            for name in READERS[image_type]:
                 if self.feeder(image_type):
                     break
                 if name not in self.results:
                     # The translators must not be stopped by the budget, so nor can this.
                     self._start(name, required=True)
-        if self.device == "cuda" and not any(self.feeder(kind) for kind in ImageType):
+        if self.device == "cuda" and not any(self.feeder(kind) for kind in self.types):
             self._read_on_cpu()
 
     def _read_on_cpu(self) -> None:
         """No reader ran on the GPU, so read each type's text on the CPU, only to translate it."""
-        for image_type, names in READERS.items():
+        for image_type in self.types:
             if image_type in self.cpu_texts:
                 continue
-            name = names[0]
+            name = READERS[image_type][0]
             result = self._run_process(name, self._inputs(name), "cpu", f"{name}-cpu-text")
             self.cpu_texts[image_type] = result
             self._announce(f"{name} on the CPU (text only)", result)
@@ -551,6 +592,13 @@ def _cpu_name() -> str:
     return platform.processor() or "unknown"
 
 
+def _types_line(types: tuple[ImageType, ...]) -> str:
+    """Which image types the numbers were measured on."""
+    if len(types) == 1:
+        return f"- Image type measured: {types[0]} only (--type {types[0]})"
+    return f"- Image types measured: {' and '.join(types)}"
+
+
 def _settings_section(benchmark: Benchmark) -> list[str]:
     """The machine and the settings the numbers belong to."""
     packages = ("rapidocr", "onnxruntime", "ctranslate2", "llama-cpp-python")
@@ -573,6 +621,7 @@ def _settings_section(benchmark: Benchmark) -> list[str]:
         f"- System: {platform.system()} {platform.release()}, Python {platform.python_version()}",
         f"- Packages: {', '.join(versions)}",
         f"- Device: {benchmark.device}; {INTRA_OP_THREADS} threads per model",
+        _types_line(benchmark.types),
         f"- Time budget: {budget}",
         f"- Timing: one warm-up, then the median of {TIMED_RUNS} runs per image",
         (
@@ -599,7 +648,7 @@ def _candidates_section(benchmark: Benchmark) -> list[str]:
     header = ["Candidate", "What", "Load (s)", "Median per image (s)", "Peak memory (MB)", "Status"]
     rows = [_candidate_row(name, benchmark.results[name]) for name in ORDER]
     lines = ["## Candidates", "", *_table(header, rows), ""]
-    for image_type in ImageType:
+    for image_type in benchmark.types:
         source = "from no reader, as none succeeded"
         if benchmark.feeder(image_type):
             source = f"read by {benchmark.source_label(image_type)}"
@@ -752,20 +801,27 @@ def _parse_arguments(arguments: list[str] | None) -> argparse.Namespace:
         help="folder holding screenshot/ and manga/",
     )
     parser.add_argument("--results", type=Path, default=BENCHMARKS / "results")
+    parser.add_argument(
+        "--type",
+        dest="image_type",
+        type=ImageType,
+        choices=tuple(ImageType),
+        help="measure one image type only (default: both)",
+    )
     parser.add_argument("--full", action="store_true", help="run everything, however long")
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--worker", type=Path, help=argparse.SUPPRESS)
     return parser.parse_args(arguments)
 
 
-def _prepare(options: argparse.Namespace):
+def _prepare(options: argparse.Namespace, types: tuple[ImageType, ...]):
     """Check the input and the models before anything runs or is written."""
     images_dir, results_dir = options.images.resolve(), options.results.resolve()
     if results_dir.is_relative_to(images_dir):
         raise MissingInput("The results folder must not be inside the images folder.")
-    pictures = find_pictures(images_dir)
-    arrays, unreadable = load_pictures(pictures)
-    missing = missing_models()
+    pictures = find_pictures(images_dir, types)
+    arrays, unreadable = load_pictures(pictures, types)
+    missing = missing_models(types)
     if missing:
         raise MissingInput(
             f"Missing or damaged models: {', '.join(missing)}. Run: {DOWNLOAD_COMMAND}"
@@ -778,8 +834,9 @@ def main(arguments: list[str] | None = None, worker_command: list[str] | None = 
     options = _parse_arguments(arguments)
     if options.worker:
         return run_worker(options.worker)
+    types = (options.image_type,) if options.image_type else tuple(ImageType)
     try:
-        pictures, arrays, unreadable, results_dir = _prepare(options)
+        pictures, arrays, unreadable, results_dir = _prepare(options, types)
     except MissingInput as error:
         print(error, file=sys.stderr)
         return 2
@@ -791,6 +848,7 @@ def main(arguments: list[str] | None = None, worker_command: list[str] | None = 
             options.full,
             Path(work_dir),
             worker_command or [sys.executable, str(Path(__file__).resolve())],
+            types,
         )
         benchmark.run()
     report = write_report(benchmark, arrays, unreadable, results_dir)

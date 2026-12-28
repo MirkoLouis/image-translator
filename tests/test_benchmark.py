@@ -10,6 +10,7 @@ import pytest
 import run_benchmark
 from PIL import Image
 
+from image_translator import model_catalog
 from image_translator.model_store import ModelStore
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -81,7 +82,7 @@ def folders(tmp_path):
 @pytest.fixture
 def models_present(monkeypatch):
     """Skip the model check, which the fake worker does not need."""
-    monkeypatch.setattr(run_benchmark, "missing_models", list)
+    monkeypatch.setattr(run_benchmark, "missing_models", lambda types: [])
 
 
 def _run(
@@ -420,3 +421,116 @@ def test_a_block_nobody_else_saw_has_no_counterpart():
     table = "\n".join(run_benchmark._differences(readings))
     assert table.count("(no block)") == 2
     assert "part of" not in table
+
+
+KINDS = {
+    "screenshot": {"other": "manga", "readers": ("v4", "v4-fast", "v5", "v6"), "source": "v4"},
+    "manga": {"other": "screenshot", "readers": ("large", "small"), "source": "large"},
+}
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_one_type_runs_without_the_other_folder(tmp_path, folders, models_present, kind):
+    """Only the chosen folder is needed; the other readers are not run and nothing fails."""
+    other = KINDS[kind]["other"]
+    shutil.rmtree(folders[0] / other)
+    code, report = _run(tmp_path, folders, "--full", "--type", kind)
+    assert code == 0
+    for name in (*KINDS[kind]["readers"], "opus", "lfm2"):
+        assert _status(report, name) == "ok"
+    for name in KINDS[other]["readers"]:
+        assert _status(report, name) == f"not run: {other} not selected"
+    assert f"- Image type measured: {kind} only (--type {kind})" in report
+    assert f"{kind.title()} text given to the translators" in report
+    assert f"{other.title()} text given to the translators" not in report
+    assert f"### {other}/" not in report
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_one_type_never_reads_the_other_folder(tmp_path, folders, models_present, kind):
+    """A damaged file in the unselected folder is not even listed."""
+    other = KINDS[kind]["other"]
+    (folders[0] / other / "bad.png").write_bytes(b"broken")
+    _, report = _run(tmp_path, folders, "--full", "--type", kind)
+    assert "bad.png" not in report
+    assert "## Unreadable images" not in report
+
+
+def test_both_types_are_reported_by_default(tmp_path, folders, models_present):
+    """Without --type the report says both were measured."""
+    _, report = _run(tmp_path, folders, "--full")
+    assert "- Image types measured: screenshot and manga" in report
+    assert "not selected" not in report
+
+
+@pytest.mark.parametrize("damaged", [False, True])
+def test_abort_without_one_type_mentions_the_option(folders, models_present, capsys, damaged):
+    """An empty or unreadable folder still aborts, and the message says how to skip it."""
+    path = folders[0] / "manga" / "manga_vertical.png"
+    if damaged:
+        path.write_bytes(b"broken")
+    else:
+        path.unlink()
+    assert _main(folders) == 2
+    assert "--type" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_chosen_folder_must_have_images(folders, models_present, capsys, kind):
+    """The option does not excuse the folder it selects."""
+    images, results = folders
+    shutil.rmtree(images / kind)
+    code = run_benchmark.main(["--images", str(images), "--results", str(results), "--type", kind])
+    assert code == 2
+    assert str(images / kind) in capsys.readouterr().err
+    assert not results.exists()
+
+
+@pytest.mark.parametrize(
+    ("kind", "needed", "unneeded"),
+    [
+        ("screenshot", model_catalog.OCR_REC_V4, model_catalog.MANGA_ENCODER),
+        ("manga", model_catalog.MANGA_ENCODER, model_catalog.OCR_REC_V4),
+    ],
+)
+def test_model_check_covers_only_the_selected_candidates(
+    folders, tmp_path, monkeypatch, capsys, kind, needed, unneeded
+):
+    """Models of the other type may be missing; the translators' are still required."""
+    monkeypatch.setenv("IMAGE_TRANSLATOR_MODEL_DIR", str(tmp_path / "no-models"))
+    images, results = folders
+    code = run_benchmark.main(["--images", str(images), "--results", str(results), "--type", kind])
+    assert code == 2
+    error = capsys.readouterr().err
+    assert needed.name in error
+    assert model_catalog.LFM2_GGUF.name in error
+    assert "OPUS-MT" in error
+    assert unneeded.name not in error
+
+
+def test_every_catalog_model_belongs_to_a_candidate():
+    """A new model file cannot be left out of the check."""
+    listed = {file for files in run_benchmark.MODEL_FILES.values() for file in files}
+    assert listed == set(model_catalog.ALL_FILES) - {model_catalog.OPUS_ZIP}
+    assert set(run_benchmark.MODEL_FILES) == set(run_benchmark.ORDER) - {"opus"}
+
+
+def test_budget_applies_to_the_selected_candidates(tmp_path, folders, models_present, monkeypatch):
+    """The essential ones of the chosen type run; its later ones are cut off."""
+    monkeypatch.setattr(run_benchmark, "BUDGET_SECONDS", 0)
+    _, report = _run(tmp_path, folders, "--type", "manga")
+    for name in ("large", "opus", "lfm2"):
+        assert _status(report, name) == "ok"
+    assert _status(report, "small").startswith("not run: 0 s budget")
+    assert _status(report, "v4") == "not run: screenshot not selected"
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_cuda_cpu_fallback_covers_only_the_selected_type(tmp_path, folders, models_present, kind):
+    """No CPU reading happens for the type that was left out."""
+    _, report = _run(tmp_path, folders, "--full", "--device", "cuda", "--type", kind)
+    source = KINDS[kind]["source"]
+    other_source = KINDS[KINDS[kind]["other"]]["source"]
+    assert f"Text read by {source} on the CPU:" in report
+    assert f"{other_source} on the CPU" not in report
+    assert _status(report, "opus") == "ok"
