@@ -1,0 +1,407 @@
+"""The main window: the choices on top, the two images, and the state underneath."""
+
+import itertools
+from pathlib import Path
+
+import numpy as np
+from PySide6.QtCore import Qt, QTimer, Slot
+from PySide6.QtGui import QCloseEvent, QKeySequence, QShortcut
+from PySide6.QtWidgets import (
+    QApplication,
+    QButtonGroup,
+    QComboBox,
+    QFileDialog,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QPushButton,
+    QRadioButton,
+    QSplitter,
+    QVBoxLayout,
+    QWidget,
+)
+
+from image_translator.blocks import BlockStatus, ImageType
+from image_translator.image_loading import ImageLoadError, load_image_file
+from image_translator.log import describe_error, get_logger
+from image_translator.options import (
+    READERS_BY_TYPE,
+    Device,
+    PipelineOptions,
+    ReaderModel,
+    TranslatorModel,
+)
+from image_translator.pipeline import PipelineResult
+from image_translator.ui.image_pane import ImagePane, link_panes
+from image_translator.ui.worker import RUNNING_MESSAGE, TranslationWorker
+
+WINDOW_TITLE = "Image Translator"
+FILE_FILTER = "Images (*.png *.jpg *.jpeg *.webp *.bmp)"
+CHOOSE_MESSAGE = "Choose a type and a language to start."
+OPEN_MESSAGE = "Open an image to translate."
+NO_TEXT_MESSAGE = "No Japanese text found"
+SHOW_TRANSLATED_ONLY = "Show translated only"
+SHOW_SIDE_BY_SIDE = "Show side by side"
+
+_logger = get_logger(__name__)
+
+
+class MainWindow(QMainWindow):
+    """Takes the choices and an image, and shows the original beside the translation.
+
+    A loaded array is handed to the worker unchanged for every choice, so that only
+    changing the translator does not read the image again.
+    """
+
+    def __init__(self, worker: TranslationWorker, parent: QWidget | None = None) -> None:
+        """Build the layout around a worker that the window shuts down when closed."""
+        super().__init__(parent)
+        self.setWindowTitle(WINDOW_TITLE)
+        self._worker = worker
+        self._image: np.ndarray | None = None
+        self._source_path: Path | None = None
+        self._pending_path: Path | None = None
+        # The job whose outcome is wanted; None when nothing is running for the choices.
+        self._job: int | None = None
+        self._folder = ""
+        self._readers = {kind: readers[0] for kind, readers in READERS_BY_TYPE.items()}
+        # A zero interval combines all changes of one event-loop turn into one job.
+        self._resubmit = QTimer(self, singleShot=True, interval=0)
+        self._resubmit.timeout.connect(self._submit)
+
+        central = QWidget(self)
+        layout = QVBoxLayout(central)
+        layout.addLayout(self._input_row())
+        layout.addLayout(self._model_row())
+        layout.addWidget(self._panes(), stretch=1)
+        layout.addLayout(self._bottom_row())
+        self.setCentralWidget(central)
+
+        self._shortcut("Ctrl+O", self._open_button.click)
+        self._shortcut("F", self._toggle_button.click)
+        self._set_tab_order()
+        worker.finished.connect(self._show_result)
+        worker.failed.connect(self._show_failure)
+        worker.progress.connect(self._show_progress)
+
+    def load_path(self, path: Path) -> None:
+        """Load an image file and translate it; a file that cannot be read changes nothing."""
+        if not self._ready():
+            self._set_status(CHOOSE_MESSAGE)
+            return
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            image = load_image_file(path)
+        except ImageLoadError as error:
+            _logger.error("Loading an image failed: %s", describe_error(error))
+            self._set_status(str(error))
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+        self.load_array(image, path)
+
+    def load_array(self, image: np.ndarray, source_path: Path | None) -> None:
+        """Show an RGB array as the original and translate it; do not change it afterwards."""
+        if not self._ready():
+            self._set_status(CHOOSE_MESSAGE)
+            return
+        self._image = image
+        self._source_path = source_path
+        # Cleared first, so that an old translation never stands beside the new original.
+        self._translated.set_image(None)
+        self._original.set_image(image)
+        self._submit()
+
+    def open_when_ready(self, path: Path) -> None:
+        """Load a file as soon as a type and a language are chosen."""
+        self._pending_path = path
+        self._load_pending()
+
+    @Slot(str)
+    def show_download_progress(self, message: str) -> None:
+        """Show how far a model download is, unless its job is already over."""
+        self._show_progress(message)
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        """Stop the worker."""
+        self._resubmit.stop()
+        self._job = None
+        # A thread that cannot be stopped is handled by the worker when the process exits.
+        self._worker.shutdown()
+        super().closeEvent(event)
+
+    def _input_row(self) -> QHBoxLayout:
+        """Type, language and the button that opens a file."""
+        self._types = QButtonGroup(self)
+        self._type_buttons = {kind: self._type_button(kind) for kind in ImageType}
+        self._types.buttonToggled.connect(self._change_type)
+
+        self._language = _dropdown("Language")
+        self._language.setPlaceholderText("Select language")
+        self._language.addItem("Japanese")
+        self._language.setCurrentIndex(-1)
+        self._language.currentIndexChanged.connect(self._update_readiness)
+
+        self._open_button = _button("Open image")
+        self._open_button.setEnabled(False)
+        self._open_button.clicked.connect(self._ask_for_image)
+
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Type:"))
+        for button in self._type_buttons.values():
+            row.addWidget(button)
+        row.addSpacing(12)
+        _add_labelled(row, "Language:", self._language)
+        row.addSpacing(12)
+        row.addWidget(self._open_button)
+        row.addStretch()
+        return row
+
+    def _type_button(self, image_type: ImageType) -> QRadioButton:
+        """One radio button of the type group."""
+        name = image_type.value.title()
+        button = QRadioButton(name)
+        button.setAccessibleName(name)
+        self._types.addButton(button)
+        return button
+
+    def _model_row(self) -> QHBoxLayout:
+        """The reader, translator and device dropdowns."""
+        self._reader = _dropdown("Reader")
+        self._reader.setEnabled(False)
+        self._reader.setMinimumContentsLength(max(len(model.label) for model in ReaderModel))
+        self._translator = _dropdown("Translator")
+        _fill(self._translator, TranslatorModel)
+        self._device = _dropdown("Device")
+        _fill(self._device, Device)
+        self._reader.currentIndexChanged.connect(self._change_reader)
+        self._translator.currentIndexChanged.connect(self._schedule)
+        self._device.currentIndexChanged.connect(self._schedule)
+
+        row = QHBoxLayout()
+        _add_labelled(row, "Reader:", self._reader)
+        row.addSpacing(12)
+        _add_labelled(row, "Translator:", self._translator)
+        row.addSpacing(12)
+        _add_labelled(row, "Device:", self._device)
+        row.addStretch()
+        return row
+
+    def _panes(self) -> QSplitter:
+        """The original and the translation, sharing zoom and position."""
+        self._original = ImagePane()
+        self._translated = ImagePane()
+        link_panes(self._original, self._translated)
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setChildrenCollapsible(False)
+        self._original_column = _captioned("Original", self._original)
+        splitter.addWidget(self._original_column)
+        splitter.addWidget(_captioned("Translated", self._translated))
+        return splitter
+
+    def _bottom_row(self) -> QHBoxLayout:
+        """The view toggle and the status text."""
+        self._toggle_button = _button(SHOW_TRANSLATED_ONLY)
+        self._toggle_button.clicked.connect(self._toggle_original)
+        self._status = QLabel(CHOOSE_MESSAGE)
+        self._status.setAccessibleName("Status")
+        # Messages may hold file or model names, which must not be read as markup.
+        self._status.setTextFormat(Qt.TextFormat.PlainText)
+        self._status.setWordWrap(True)
+        row = QHBoxLayout()
+        row.addWidget(self._toggle_button)
+        row.addWidget(self._status, stretch=1)
+        self._bottom = row
+        return row
+
+    def _shortcut(self, keys: str, action) -> None:
+        """Run an action on a key; a button's own shortcut is lost when its text changes."""
+        QShortcut(QKeySequence(keys), self).activated.connect(action)
+
+    def _set_tab_order(self) -> None:
+        """Move the focus in the order of the layout."""
+        order = [
+            *self._type_buttons.values(),
+            self._language,
+            self._open_button,
+            self._reader,
+            self._translator,
+            self._device,
+            self._original,
+            self._translated,
+            self._toggle_button,
+        ]
+        for before, after in itertools.pairwise(order):
+            QWidget.setTabOrder(before, after)
+
+    def _image_type(self) -> ImageType | None:
+        """The chosen type, or None before a choice."""
+        chosen = self._types.checkedButton()
+        return next((kind for kind, button in self._type_buttons.items() if button is chosen), None)
+
+    def _ready(self) -> bool:
+        """Whether an image may be loaded."""
+        return self._image_type() is not None and self._language.currentIndex() >= 0
+
+    def _options(self) -> PipelineOptions:
+        """The choices as they are now."""
+        return PipelineOptions(
+            self._image_type(),
+            ReaderModel(self._reader.currentData()),
+            TranslatorModel(self._translator.currentData()),
+            Device(self._device.currentData()),
+        )
+
+    def _change_type(self, button: QRadioButton, checked: bool) -> None:
+        """List the readers of the new type and select the one last used with it."""
+        if not checked:
+            return
+        image_type = self._image_type()
+        # Silenced, so that filling the list is not taken for the user's choice.
+        self._reader.blockSignals(True)
+        self._reader.clear()
+        _fill(self._reader, READERS_BY_TYPE[image_type])
+        self._reader.setCurrentIndex(self._reader.findData(self._readers[image_type]))
+        self._reader.blockSignals(False)
+        self._reader.setEnabled(True)
+        self._update_readiness()
+        self._schedule()
+
+    def _change_reader(self) -> None:
+        """Remember the reader for its type."""
+        self._readers[self._image_type()] = ReaderModel(self._reader.currentData())
+        self._schedule()
+
+    def _update_readiness(self) -> None:
+        """Enable input once both choices are made."""
+        ready = self._ready()
+        self._open_button.setEnabled(ready)
+        if not ready or self._image is not None:
+            return
+        self._set_status(OPEN_MESSAGE)
+        self._load_pending()
+
+    def _load_pending(self) -> None:
+        """Load the file that was waiting for the choices."""
+        if self._pending_path is None or not self._ready():
+            return
+        path, self._pending_path = self._pending_path, None
+        self.load_path(path)
+
+    def _schedule(self) -> None:
+        """Process the loaded image again after a changed choice."""
+        if self._image is None:
+            return
+        # The running job no longer matches what is selected.
+        self._job = None
+        self._set_status(RUNNING_MESSAGE)
+        self._resubmit.start()
+
+    def _submit(self) -> None:
+        """Send the loaded image with the current choices to the worker."""
+        self._resubmit.stop()
+        self._set_status(RUNNING_MESSAGE)
+        self._job = self._worker.submit(self._image, self._options())
+
+    def _ask_for_image(self) -> None:
+        """Let the user pick a file, starting in the folder used last."""
+        chosen, _ = QFileDialog.getOpenFileName(self, "Open image", self._folder, FILE_FILTER)
+        if not chosen:
+            return
+        path = Path(chosen)
+        self._folder = str(path.parent)
+        self.load_path(path)
+
+    def _toggle_original(self) -> None:
+        """Hide the original, or bring it back."""
+        hide = not self._original_column.isHidden()
+        self._original_column.setHidden(hide)
+        self._toggle_button.setText(SHOW_SIDE_BY_SIDE if hide else SHOW_TRANSLATED_ONLY)
+
+    def _show_progress(self, message: str) -> None:
+        """Show what the running job is doing."""
+        if self._job is not None:
+            self._set_status(message)
+
+    def _show_result(self, number: int, result: PipelineResult, rendered: np.ndarray) -> None:
+        """Show the translation and what was found."""
+        if number != self._job:
+            return
+        self._job = None
+        # Emptied first, so that the new image takes over the view instead of refitting.
+        self._translated.set_image(None)
+        self._translated.set_image(rendered)
+        self._translated.set_blocks(result.blocks)
+        self._original.set_blocks(result.blocks, outline=False)
+        self._set_status(_summary(result))
+
+    def _show_failure(self, number: int, message: str) -> None:
+        """Remove any older translation and say what went wrong."""
+        if number != self._job:
+            return
+        self._job = None
+        self._translated.set_image(None)
+        self._original.set_blocks([])
+        self._set_status(message)
+
+    def _set_status(self, message: str) -> None:
+        """Replace the status text."""
+        self._status.setText(message)
+
+
+def _dropdown(name: str) -> QComboBox:
+    """A dropdown with an accessible name."""
+    dropdown = QComboBox()
+    dropdown.setAccessibleName(name)
+    dropdown.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+    return dropdown
+
+
+def _fill(dropdown: QComboBox, models) -> None:
+    """List models by label, keeping each one as the item's value."""
+    for model in models:
+        dropdown.addItem(model.label, model)
+
+
+def _button(text: str) -> QPushButton:
+    """A button named after its first text."""
+    button = QPushButton(text)
+    button.setAccessibleName(text)
+    return button
+
+
+def _add_labelled(row: QHBoxLayout, text: str, control: QWidget) -> None:
+    """Put a label before a control and connect the two."""
+    label = QLabel(text)
+    label.setBuddy(control)
+    row.addWidget(label)
+    row.addWidget(control)
+
+
+def _captioned(caption: str, pane: ImagePane) -> QWidget:
+    """A pane under its caption."""
+    pane.setAccessibleName(f"{caption} image")
+    column = QWidget()
+    layout = QVBoxLayout(column)
+    layout.setContentsMargins(0, 0, 0, 0)
+    label = QLabel(caption)
+    label.setBuddy(pane)
+    layout.addWidget(label)
+    layout.addWidget(pane, stretch=1)
+    return column
+
+
+def _summary(result: PipelineResult) -> str:
+    """One line about a finished run."""
+    if all(block.status is BlockStatus.NOT_JAPANESE for block in result.blocks):
+        summary = NO_TEXT_MESSAGE
+    else:
+        count = len(result.blocks)
+        parts = [f"{count} block{'' if count == 1 else 's'}", f"{result.elapsed_seconds:.1f} s"]
+        if result.device is Device.GPU:
+            parts.append("GPU")
+        parts.append(f"{result.skipped_count} skipped")
+        summary = f"Done: {', '.join(parts)}"
+    if not result.device_note:
+        return summary
+    return f"{summary}. {result.device_note}"

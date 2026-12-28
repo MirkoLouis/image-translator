@@ -88,11 +88,11 @@ class ImagePane(QGraphicsView):
             return
         self.fit()
 
-    def set_blocks(self, blocks: list[TextBlock]) -> None:
-        """Replace the hover regions, outlining the blocks that lack an expected translation."""
+    def set_blocks(self, blocks: list[TextBlock], outline: bool = True) -> None:
+        """Replace the hover regions, optionally outlining blocks without a translation."""
         for region in self._regions:
             self.scene().removeItem(region)
-        self._regions = [self._add_region(block) for block in blocks]
+        self._regions = [self._add_region(block, outline) for block in blocks]
 
     def fit(self) -> None:
         """Show the whole image, and keep doing so when the pane is resized."""
@@ -198,10 +198,10 @@ class ImagePane(QGraphicsView):
             self.centerOn(source._to_scene(QRectF(source.viewport().rect()).center()))
         self._fitted = False
 
-    def _add_region(self, block: TextBlock) -> QGraphicsRectItem:
+    def _add_region(self, block: TextBlock, outline: bool) -> QGraphicsRectItem:
         """Add the hover area over one block's text, above the image and apart from it."""
         box = block.text_box
-        if block.status in _OUTLINED:
+        if outline and block.status in _OUTLINED:
             pen = QPen(OUTLINE_COLOR, OUTLINE_PX)
             # The width stays the same on screen at any zoom.
             pen.setCosmetic(True)

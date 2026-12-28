@@ -369,3 +369,13 @@ def test_new_image_clears_old_blocks(make_pane):
         pane.set_image(replacement)
         assert outlines(pane) == []
         assert not tooltip_at(pane, 200, 150)
+
+
+def test_blocks_can_be_shown_without_outlines(make_pane):
+    """The hover text stays; the outline is left off."""
+    pane = make_pane()
+    pane.set_image(gray_image())
+    pane.set_blocks([block(BlockStatus.FAILED)], outline=False)
+    regions = [item for item in pane.scene().items() if isinstance(item, QGraphicsRectItem)]
+    assert [region.pen().style() for region in regions] == [Qt.PenStyle.NoPen]
+    assert "Translation failed" in regions[0].toolTip()

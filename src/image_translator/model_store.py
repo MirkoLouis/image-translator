@@ -45,10 +45,17 @@ class ModelError(Exception):
 class ModelStore:
     """Model files on disk, each checked against its hash before use."""
 
-    def __init__(self, root: Path | None = None, allow_download: bool = True) -> None:
+    def __init__(
+        self,
+        root: Path | None = None,
+        allow_download: bool = True,
+        on_progress: ProgressCallback | None = None,
+    ) -> None:
         """Use the given directory, or the user's model directory."""
         self.root = Path(root if root is not None else _default_root()).resolve()
         self.allow_download = allow_download
+        # Reports the downloads of callers that pass no callback of their own.
+        self.on_progress = on_progress
 
     def ensure(self, file: ModelFile, on_progress: ProgressCallback | None = None) -> Path:
         """Return the path of a verified file, downloading it if allowed."""
@@ -60,7 +67,7 @@ class ModelStore:
             with self._lock(path.name):
                 # Another process may have finished it while this one waited.
                 if not _matches(path, file.sha256):
-                    _download(file, path, on_progress)
+                    _download(file, path, on_progress or self.on_progress)
         return path
 
     def ensure_opus(self, on_progress: ProgressCallback | None = None) -> Path:

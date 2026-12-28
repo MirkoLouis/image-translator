@@ -526,3 +526,11 @@ def test_command_line_reports_each_failure(
     output = capsys.readouterr()
     assert "bad.onnx" in output.err and "good.onnx" in output.out
     assert len(conversions) == 1
+
+
+def test_default_progress_callback_is_used(tmp_path: Path, server: FakeServer) -> None:
+    """A store given a callback reports downloads that do not pass their own."""
+    calls = []
+    store = ModelStore(tmp_path / "models", on_progress=lambda *call: calls.append(call))
+    store.ensure(model(server.serve("/model.onnx")))
+    assert calls[-1] == ("model.onnx", len(PAYLOAD), len(PAYLOAD))
