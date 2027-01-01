@@ -1,11 +1,11 @@
-"""Regenerate the committed test images: python tests/make_fixtures.py FONT."""
+"""Regenerate the committed test images: python scripts/make_fixtures.py FONT."""
 
 import argparse
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-FIXTURES = Path(__file__).parent / "fixtures"
+FIXTURES = Path(__file__).parents[1] / "tests" / "fixtures"
 NAVY = (0, 0, 128)
 WHITE = (255, 255, 255)
 BLACK = (0, 0, 0)
@@ -22,6 +22,23 @@ MANGA_LINE_HEIGHT = 44
 MANGA_TOP = 320
 # Centre of each vertical column; Japanese reads the right one first.
 MANGA_COLUMNS = ((395, "もう遅い"), (305, "早く逃げろ"))
+SMALL_KANA = "ぁぃぅぇぉっゃゅょァィゥェォッャュョ"
+
+
+def draw_vertical_text(
+    draw: ImageDraw.ImageDraw,
+    top: tuple[int, int],
+    text: str,
+    font: ImageFont.FreeTypeFont,
+    line_height: int,
+) -> None:
+    """Draw one black column of text; top is the centre of its first character."""
+    # One character at a time, because Pillow needs libraqm for vertical layout.
+    for row, character in enumerate(text):
+        # Small kana sit at the top right of their cell in vertical text.
+        shift = font.size // 8 if character in SMALL_KANA else 0
+        position = (top[0] + shift, top[1] + row * line_height - shift)
+        draw.text(position, character, font=font, fill=BLACK, anchor="mm")
 
 
 def make_screenshot(font_path: Path, output: Path) -> None:
@@ -40,11 +57,8 @@ def make_manga(font_path: Path, output: Path) -> None:
     draw = ImageDraw.Draw(image)
     draw.ellipse(MANGA_BUBBLE, outline=BLACK, width=4)
     font = ImageFont.truetype(font_path, MANGA_TEXT_SIZE)
-    # One character at a time, because Pillow needs libraqm for vertical layout.
     for x, column in MANGA_COLUMNS:
-        for row, character in enumerate(column):
-            y = MANGA_TOP + row * MANGA_LINE_HEIGHT
-            draw.text((x, y), character, font=font, fill=BLACK, anchor="mm")
+        draw_vertical_text(draw, (x, MANGA_TOP), column, font, MANGA_LINE_HEIGHT)
     image.save(output)
 
 

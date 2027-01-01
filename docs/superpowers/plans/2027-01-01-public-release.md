@@ -102,7 +102,7 @@ Content, all invented:
 | `manga.png` | 900x1280 | Three panels with simple shapes and a bubble in each, vertical text | `雨が降ってきた`; `傘を忘れたの？`; `一緒に帰ろう` |
 
 - [ ] **Step 1:** Write `tests/test_samples.py`, marked `models`: each sample is read and translated with the default options for its type; every line above is found within an edit distance of 1, and every block has status `TRANSLATED`.
-- [ ] **Step 2:** Write the script. It takes the font path like `tests/make_fixtures.py` and shares that file's vertical text drawing through one function. Use Noto Sans CJK JP (SIL Open Font License), unpacked in the scratchpad.
+- [ ] **Step 2:** Write the script. It takes the font path like `make_fixtures.py`, which moves to `scripts/`, and shares that file's vertical text drawing through one function. Use Noto Sans CJK JP (SIL Open Font License), unpacked in the scratchpad.
 - [ ] **Step 3:** Run the test; expected PASS. If a translation reads badly, change the Japanese sentence, never the result.
 - [ ] **Step 4:** The author looks at both images. Commit `feat: add sample images`.
 
