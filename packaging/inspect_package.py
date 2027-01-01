@@ -51,6 +51,11 @@ GLIBC_LIBRARIES = {
 }
 ENGINE = "libggml-cpu.so"
 NEEDED_LIBRARY = re.compile(r"^\s*NEEDED\s+(\S+)", re.MULTILINE)
+# In 64-bit code, the byte 62 starts exactly the instructions of AVX-512 and its successors, after
+# optional prefixes. Lines without an instruction only continue the bytes of the one before.
+AVX512_INSTRUCTION = re.compile(
+    r"^\s*[0-9a-f]+:\t(?:(?:26|2e|36|3e|64|65|67) )*62 [^\t\n]*\t(?!\(bad\))", re.MULTILINE
+)
 GLIBC_VERSION = re.compile(r"\bGLIBC_(\d+)\.(\d+)")
 # This name has no number; glibc has it since 2.36.
 GLIBC_2_36_FEATURE = "GLIBC_ABI_DT_RELR"
@@ -114,7 +119,7 @@ def _engine_problems(files: list[Path], objdump: Objdump) -> list[str]:
         code = objdump("-d", engine)
         if not re.search(r"%[xyz]mm", code):
             problems.append(f"{ENGINE} shows no vector instructions, so it was not checked")
-        elif "%zmm" in code:
+        elif AVX512_INSTRUCTION.search(code):
             problems.append(f"{ENGINE} uses AVX-512, which many processors lack")
     return problems
 

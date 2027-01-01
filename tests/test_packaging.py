@@ -9,7 +9,12 @@ import inspect_package
 import pytest
 
 OLD_ENOUGH = "0x0 0x00 05 GLIBC_2.35\n0x0 0x00 06 GLIBC_2.2.5\n0x0 0x00 07 GLIBCXX_3.4.30\n"
-NO_AVX512 = "vmovups (%rax),%ymm0\n"
+# The second instruction is so long that objdump continues its bytes on a line of their own.
+NO_AVX512 = """\
+   0:\tc5 fc 10 00          \tvmovups (%rax),%ymm0
+  17:\t48 b8 62 62 62 62 62 \tmovabs $0x6262626262626262,%rax
+  1e:\t62 62 62\x20
+"""
 
 
 def _install(site: Path, name: str, license_text: str | None) -> Distribution:
@@ -199,10 +204,18 @@ def test_missing_engine_is_reported(tmp_path: Path) -> None:
     assert ["libggml-cpu.so" in problem for problem in problems] == [True]
 
 
-def test_avx512_engine_is_reported(tmp_path: Path) -> None:
-    """It would crash on most processors."""
+@pytest.mark.parametrize(
+    "instruction",
+    [
+        "   4:\t62 f1 7c 48 10 00    \tvmovups (%rax),%zmm0\n",
+        "   a:\t62 f2 ed 28 40 c1    \tvpmullq %ymm1,%ymm2,%ymm0\n",
+        "  10:\t64 62 f1 74 48 58 10 \tvaddps %fs:(%rax),%zmm1,%zmm2\n",
+    ],
+)
+def test_avx512_is_reported(tmp_path: Path, instruction: str) -> None:
+    """Many processors lack it, also where it works on the registers of AVX2."""
     problems = inspect_package.find_problems(
-        _package(tmp_path), _objdump(code="vmovups (%rax),%zmm0\n")
+        _package(tmp_path), _objdump(code=NO_AVX512 + instruction)
     )
 
     assert ["AVX-512" in problem for problem in problems] == [True]
