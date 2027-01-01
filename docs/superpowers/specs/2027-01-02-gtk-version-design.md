@@ -1,6 +1,6 @@
 # GTK version design
 
-Date: 2027-01-02. Status: waiting for the author's approval.
+Date: 2027-01-02. Status: approved by the author on 2027-01-02.
 
 ## Intent
 
