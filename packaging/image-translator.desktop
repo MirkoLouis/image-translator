@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Image Translator
+GenericName=Japanese image translator
+Comment=Translate Japanese text in screenshots and manga pages
+Exec=image-translator
+Icon=image-translator
+Terminal=false
+Categories=Graphics;Utility;
+Keywords=OCR;Japanese;manga;screenshot;translate;

@@ -30,7 +30,7 @@ build-backend = "uv_build"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["benchmarks"]
+pythonpath = ["benchmarks", "packaging"]
 addopts = "--basetemp=.pytest_tmp"
 markers = [
     "models: needs the downloaded models; fails when they are missing",

@@ -38,5 +38,5 @@ jobs:
           # uv does not notice changed compiler settings, so they need a cache of their own.
           cache-suffix: portable-engine
       - run: uv sync --frozen --no-default-groups --group cpu --group dev
-      - run: uv run --no-sync ruff check src tests benchmarks scripts
+      - run: uv run --no-sync ruff check src tests benchmarks scripts packaging
       - run: uv run --no-sync pytest -n 4 -m "not models and not gpu"
