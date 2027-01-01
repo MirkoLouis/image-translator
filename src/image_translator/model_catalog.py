@@ -1,5 +1,6 @@
 """Pinned sources of every model file the app uses."""
 
+import hashlib
 from dataclasses import dataclass
 
 
@@ -11,6 +12,32 @@ class ModelFile:
     url: str
     sha256: str
     size: int | None = None
+
+
+@dataclass(frozen=True)
+class ArchiveMember:
+    """One file the app takes from an archive, and the hash and size it must have."""
+
+    name: str
+    sha256: str
+    size: int
+
+
+@dataclass(frozen=True)
+class ModelArchive:
+    """A downloadable zip whose needed members are pinned, but not the archive itself."""
+
+    name: str
+    url: str
+    members: tuple[ArchiveMember, ...]
+    # Unknown, as the publisher may change the other files in it.
+    size: None = None
+
+    @property
+    def sha256(self) -> str:
+        """A hash of the pinned members, which identifies the model in any version of the zip."""
+        listing = "".join(f"{member.sha256}  {member.name}\n" for member in self.members)
+        return hashlib.sha256(listing.encode()).hexdigest()
 
 
 def _rapidocr(path: str, sha256: str, size: int | None = None) -> ModelFile:
@@ -81,11 +108,38 @@ MANGA_VOCAB = _hugging_face(
     "5cb5c5586d98a2f331d9f8828e4586479b0611bfba5d8c3b6dadffc84d6a36a3",
     30216,
 )
-OPUS_ZIP = ModelFile(
+# The university replaced this archive in 2026 to change its readme and license, so only the files
+# that the converter reads are pinned.
+OPUS_ARCHIVE = ModelArchive(
     "opus-2019-12-18.zip",
     "https://object.pouta.csc.fi/OPUS-MT-models/ja-en/opus-2019-12-18.zip",
-    "9bd72425e59f538ab3a675dac32935372ab78063729e8d0332a8a92fa5df7c40",
-    280580375,
+    (
+        ArchiveMember(
+            "decoder.yml",
+            "29ddfbbf6e9e97f160da3dfb0854d32069af9cddca00cf45eaffd2c44c6a619d",
+            265,
+        ),
+        ArchiveMember(
+            "source.spm",
+            "d0b5c3b10b5959f056ff2c86e2f2356129242ff1fc72d3a4a34d6a8c0eee4e57",
+            781853,
+        ),
+        ArchiveMember(
+            "target.spm",
+            "35d89c704e270d441fade716a3931d49c43179400682edcca7f180694982a2f6",
+            801883,
+        ),
+        ArchiveMember(
+            "opus.spm32k-spm32k.vocab.yml",
+            "c14f2c3771c497c3721adac387e3fe8c4e6c36fcce4ad886e2a7035e04531533",
+            995463,
+        ),
+        ArchiveMember(
+            "opus.spm32k-spm32k.transformer-align.model1.npz.best-perplexity.npz",
+            "f414b7607db0e57034809016a1a4fd3c22f880c893e30bf9eff708471c48a372",
+            301194505,
+        ),
+    ),
 )
 LFM2_GGUF = _hugging_face(
     *_LFM2,
@@ -94,6 +148,7 @@ LFM2_GGUF = _hugging_face(
     229310240,
 )
 
+# Everything that is stored as downloaded, so without OPUS_ARCHIVE.
 ALL_FILES = (
     OCR_DET_V6,
     OCR_REC_V6,
@@ -104,6 +159,5 @@ ALL_FILES = (
     MANGA_ENCODER,
     MANGA_DECODER,
     MANGA_VOCAB,
-    OPUS_ZIP,
     LFM2_GGUF,
 )

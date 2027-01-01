@@ -7,6 +7,7 @@ import multiprocessing
 import os
 import re
 import ssl
+import struct
 import subprocess
 import sys
 import threading
@@ -14,6 +15,7 @@ import time
 import urllib.request
 import zipfile
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 from pathlib import Path
@@ -21,7 +23,7 @@ from pathlib import Path
 import pytest
 
 from image_translator import model_catalog, model_store
-from image_translator.model_catalog import ModelFile
+from image_translator.model_catalog import ArchiveMember, ModelArchive, ModelFile
 from image_translator.model_store import ModelError, ModelStore
 
 PAYLOAD = bytes(range(256)) * 4096
@@ -364,14 +366,17 @@ def test_default_root(
     assert ModelStore().root == tmp_path / expected
 
 
-def opus_zip(**extra: bytes) -> bytes:
-    """A zip holding the expected OPUS members plus any extra ones."""
+OPUS_NAMES = tuple(member.name for member in model_catalog.OPUS_ARCHIVE.members)
+
+
+def opus_zip(compression: int = zipfile.ZIP_DEFLATED, **changes: bytes | None) -> bytes:
+    """A zip holding the expected OPUS members; changes replace, add or (None) leave out."""
+    contents = {name: name.encode() for name in OPUS_NAMES} | changes
     buffer = BytesIO()
-    with zipfile.ZipFile(buffer, "w") as archive:
-        for name in model_store.OPUS_MEMBERS:
-            archive.writestr(name, name)
-        for name, content in extra.items():
-            archive.writestr(name, content)
+    with zipfile.ZipFile(buffer, "w", compression) as archive:
+        for name, content in contents.items():
+            if content is not None:
+                archive.writestr(name, content)
     return buffer.getvalue()
 
 
@@ -392,9 +397,13 @@ def conversions(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
 
 
 def serve_opus(server: FakeServer, monkeypatch: pytest.MonkeyPatch, data: bytes) -> None:
-    """Point the store's OPUS entry at the fake server."""
-    file = model(server.serve("/opus.zip", data), data, name="opus.zip")
-    monkeypatch.setattr(model_store, "OPUS_ZIP", file)
+    """Point the store's OPUS entry at the fake server; its members hold their own names."""
+    members = tuple(
+        ArchiveMember(name, hashlib.sha256(name.encode()).hexdigest(), len(name))
+        for name in OPUS_NAMES
+    )
+    archive = ModelArchive("opus.zip", server.serve("/opus.zip", data), members)
+    monkeypatch.setattr(model_store, "OPUS_ARCHIVE", archive)
 
 
 def test_zip_extraction_ignores_unexpected_members(
@@ -409,7 +418,7 @@ def test_zip_extraction_ignores_unexpected_members(
         server, monkeypatch, opus_zip(**{"../evil": b"x", "../../evil": b"x", "extra": b"x"})
     )
     directory = store.ensure_opus()
-    assert conversions == [sorted(model_store.OPUS_MEMBERS)]
+    assert conversions == [sorted(OPUS_NAMES)]
     assert list(tmp_path.rglob("evil")) == [] and list(tmp_path.rglob("extra")) == []
     assert {path.name for path in directory.iterdir()} == {
         "model.bin",
@@ -426,12 +435,11 @@ def test_zip_extraction_ignores_unexpected_members(
 def test_converted_model_is_reused_without_the_zip(
     store: ModelStore, server: FakeServer, monkeypatch: pytest.MonkeyPatch, conversions: list
 ) -> None:
-    """An offline store loads a valid converted model after the zip is gone."""
+    """The zip is not kept, and an offline store loads the converted model without it."""
     serve_opus(server, monkeypatch, opus_zip())
     directory = store.ensure_opus()
     assert store.ensure_opus() == directory and len(conversions) == 1
-    for path in store.root.glob("*.zip"):
-        path.unlink()
+    assert list(store.root.rglob("*.zip")) == []
     assert ModelStore(store.root, allow_download=False).ensure_opus() == directory
     assert server.hits == 1
 
@@ -497,17 +505,118 @@ def test_failed_conversion_leaves_no_model(
     assert [path for path in leftovers(store) if path.is_dir()] == []
 
 
-def test_zip_missing_a_member_raises_model_error(
+def test_republished_archive_with_the_same_model_is_accepted(
     store: ModelStore, server: FakeServer, monkeypatch: pytest.MonkeyPatch, conversions: list
 ) -> None:
-    """An archive without an expected member is reported."""
-    buffer = BytesIO()
-    with zipfile.ZipFile(buffer, "w") as archive:
-        archive.writestr("decoder.yml", "x")
-    serve_opus(server, monkeypatch, buffer.getvalue())
-    with pytest.raises(ModelError):
+    """A new readme in the archive neither blocks the download nor replaces the model."""
+    serve_opus(server, monkeypatch, opus_zip(**{"README.md": b"old"}))
+    directory = store.ensure_opus()
+    serve_opus(server, monkeypatch, opus_zip(**{"README.md": b"new", "LICENSE": b"new"}))
+    assert store.ensure_opus() == directory and server.hits == 1
+    other = ModelStore(store.root.parent / "other")
+    assert other.ensure_opus().name == directory.name and len(conversions) == 2
+
+
+BAD_ARCHIVES = {
+    "changed member": opus_zip(**{"source.spm": b"SOURCE.spm"}),
+    "shorter member": opus_zip(**{"source.spm": b"source"}),
+    "missing member": opus_zip(**{"source.spm": None}),
+    "web page": b"<html>Please log in</html>",
+    "empty": b"",
+    "half a zip": opus_zip()[:200],
+    "damaged directory": opus_zip().replace(b"PK\x01\x02", b"PK\x01\x03"),
+    "LZMA": opus_zip(zipfile.ZIP_LZMA),
+    "bzip2": opus_zip(zipfile.ZIP_BZIP2),
+}
+
+
+@pytest.mark.parametrize("data", BAD_ARCHIVES.values(), ids=BAD_ARCHIVES.keys())
+def test_archive_without_the_expected_model_is_discarded(
+    store: ModelStore,
+    server: FakeServer,
+    monkeypatch: pytest.MonkeyPatch,
+    conversions: list,
+    logged,
+    data: bytes,
+) -> None:
+    """Nothing unverified reaches the converter or stays on disk, and a retry works."""
+    serve_opus(server, monkeypatch, data)
+    with pytest.raises(ModelError, match=r"opus\.zip failed verification"):
         store.ensure_opus()
-    assert conversions == []
+    assert conversions == [] and leftovers(store) == []
+    assert records(logged)[-1][1].startswith("Download of opus.zip failed: ")
+    assert_private(logged, store)
+    serve_opus(server, monkeypatch, opus_zip())
+    assert store.ensure_opus().is_dir()
+
+
+def test_unexpected_zip_error_counts_as_a_bad_download(
+    store: ModelStore, server: FakeServer, monkeypatch: pytest.MonkeyPatch, conversions: list
+) -> None:
+    """Whatever the zip reader raises on a damaged file, the app gets a ModelError."""
+
+    def fail(*arguments: object) -> None:
+        """Fail in a way that zipfile does not document."""
+        raise struct.error("unpack requires a buffer of 4 bytes")
+
+    monkeypatch.setattr(model_store, "_copy_verified", fail)
+    serve_opus(server, monkeypatch, opus_zip())
+    with pytest.raises(ModelError, match="failed verification"):
+        store.ensure_opus()
+    assert conversions == [] and leftovers(store) == []
+
+
+def test_oversized_member_is_not_unpacked(
+    store: ModelStore,
+    server: FakeServer,
+    monkeypatch: pytest.MonkeyPatch,
+    conversions: list,
+) -> None:
+    """A member that unpacks to far more than expected is stopped, not written to disk."""
+    written = []
+    original = model_store._copy_verified
+
+    def copy(source, member, output) -> None:
+        """Record how much reaches the disk, also when the copy is refused."""
+        try:
+            original(source, member, output)
+        finally:
+            written.append(output.tell())
+
+    monkeypatch.setattr(model_store, "_copy_verified", copy)
+    serve_opus(server, monkeypatch, opus_zip(**{"decoder.yml": bytes(50 * 1024 * 1024)}))
+    with pytest.raises(ModelError, match="failed verification"):
+        store.ensure_opus()
+    assert written == [0] and conversions == []
+
+
+def test_two_stores_build_the_converted_model_once(
+    store: ModelStore, server: FakeServer, monkeypatch: pytest.MonkeyPatch, conversions: list
+) -> None:
+    """The second of two apps waits for the first and uses its model."""
+    serve_opus(server, monkeypatch, opus_zip())
+    server.delay = 0.3
+    stores = [store, ModelStore(store.root)]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        directories = list(pool.map(ModelStore.ensure_opus, stores))
+    assert directories[0] == directories[1]
+    assert server.hits == 1 and len(conversions) == 1
+
+
+def test_full_disk_while_unpacking_is_reported_as_such(
+    store: ModelStore, server: FakeServer, monkeypatch: pytest.MonkeyPatch, conversions: list
+) -> None:
+    """A disk error is not mistaken for a bad download, and leaves nothing behind."""
+
+    def fail(*arguments: object) -> None:
+        """Fail as a full disk would."""
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(model_store, "_copy_verified", fail)
+    serve_opus(server, monkeypatch, opus_zip())
+    with pytest.raises(ModelError, match="No space left on device.*free disk space"):
+        store.ensure_opus()
+    assert conversions == [] and leftovers(store) == []
 
 
 def records(caplog: pytest.LogCaptureFixture) -> list[tuple[int, str]]:
@@ -678,9 +787,12 @@ def test_failed_conversion_is_logged(
 def test_catalog_entries_are_pinned() -> None:
     """Every entry is https with a full hash, a size and a distinct stored name."""
     files = model_catalog.ALL_FILES
-    assert len(files) == 11 and len({file.sha256 for file in files}) == 11
-    for file in files:
+    members = model_catalog.OPUS_ARCHIVE.members
+    assert len(files) == 10 and len(members) == 5
+    assert len({file.sha256 for file in (*files, *members)}) == 15
+    for file in (*files, model_catalog.OPUS_ARCHIVE):
         assert file.url.startswith("https://") and file.url.endswith(file.name)
+    for file in (*files, *members):
         assert len(file.sha256) == 64 and int(file.sha256, 16) >= 0
         assert file.size and file.size > 0
 

@@ -536,7 +536,7 @@ def test_model_check_covers_only_the_selected_candidates(
 def test_every_catalog_model_belongs_to_a_candidate():
     """A new model file cannot be left out of the check."""
     listed = {file for files in run_benchmark.MODEL_FILES.values() for file in files}
-    assert listed == set(model_catalog.ALL_FILES) - {model_catalog.OPUS_ZIP}
+    assert listed == set(model_catalog.ALL_FILES)
     assert set(run_benchmark.MODEL_FILES) == set(run_benchmark.ORDER) - {"opus"}
 
 
