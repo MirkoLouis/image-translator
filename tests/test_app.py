@@ -1,5 +1,6 @@
 """Tests for the application entry point."""
 
+import os
 import signal
 
 import pytest
@@ -91,3 +92,26 @@ def test_main_without_a_path(run_app):
     """The image is optional."""
     code, seen = run_app([])
     assert code == EXIT_CODE and seen["pending"] is None
+
+
+def test_check_needs_no_display(monkeypatch):
+    """A desktop's own Qt platform setting is overridden before Qt starts."""
+    monkeypatch.setenv("QT_QPA_PLATFORM", "wayland")
+    seen = []
+
+    def fake_check(create_pipeline):
+        """Note the platform Qt would use."""
+        seen.append(os.environ["QT_QPA_PLATFORM"])
+        return EXIT_CODE
+
+    monkeypatch.setattr(app_module, "run_check", fake_check)
+    assert app_module.main(["--check"]) == EXIT_CODE
+    assert seen == ["offscreen"]
+
+
+def test_check_takes_no_image(capsys):
+    """Combining them is a mistake, not a request to check that image."""
+    with pytest.raises(SystemExit) as raised:
+        app_module.main(["--check", "page.png"])
+    assert raised.value.code == 2
+    assert "--check" in capsys.readouterr().err

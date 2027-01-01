@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from image_translator.model_store import ModelError, ModelStore
+from image_translator.translators import lfm2
 from image_translator.translators.lfm2 import Lfm2Translator
 
 
@@ -61,6 +62,40 @@ def test_loads_quietly_on_six_threads(monkeypatch):
     assert model.options["verbose"] is False
     assert model.options["n_threads"] == model.options["n_threads_batch"] == 6
     assert model.options["model_path"].endswith(".gguf")
+
+
+class _UntouchedStore:
+    """Fails the test when a model is asked for."""
+
+    def ensure(self, file):
+        """Refuse."""
+        raise AssertionError("the model must not be downloaded")
+
+
+def test_packaged_copy_refuses_an_older_processor(monkeypatch):
+    """The engine would crash the app, so neither it nor its model is loaded."""
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(lfm2, "missing_cpu_features", lambda: ("avx2",))
+    monkeypatch.delitem(sys.modules, "llama_cpp", raising=False)
+    with pytest.raises(ModelError) as raised:
+        Lfm2Translator(_UntouchedStore())
+    assert str(raised.value) == (
+        "LFM2 cannot run on this processor (missing: avx2). Choose OPUS-MT instead."
+    )
+    assert "llama_cpp" not in sys.modules
+
+
+def test_packaged_copy_runs_on_a_complete_processor(monkeypatch):
+    """Nothing missing means the model loads as usual."""
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(lfm2, "missing_cpu_features", lambda: ())
+    assert _translator(monkeypatch)
+
+
+def test_source_copy_skips_the_processor_check(monkeypatch):
+    """From source the engine was compiled for this processor."""
+    monkeypatch.setattr(lfm2, "missing_cpu_features", lambda: ("avx2",))
+    assert _translator(monkeypatch)
 
 
 def test_each_text_is_one_fresh_request(monkeypatch):

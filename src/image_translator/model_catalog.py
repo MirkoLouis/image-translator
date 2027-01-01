@@ -84,8 +84,8 @@ MANGA_VOCAB = _hugging_face(
 OPUS_ZIP = ModelFile(
     "opus-2019-12-18.zip",
     "https://object.pouta.csc.fi/OPUS-MT-models/ja-en/opus-2019-12-18.zip",
-    "64cba8697989961ff02bda5834b978345f72635b172f03b55eb4b9464004ced9",
-    280569863,
+    "9bd72425e59f538ab3a675dac32935372ab78063729e8d0332a8a92fa5df7c40",
+    280580375,
 )
 LFM2_GGUF = _hugging_face(
     *_LFM2,

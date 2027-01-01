@@ -10,11 +10,32 @@ the network is used only to download the models.
 
 The pictures in these screenshots were drawn for this project.
 
-## Installation
+## Download
 
-There is no ready-made download yet. To run the app from its source code you need Linux on x86-64,
-[uv](https://docs.astral.sh/uv/) and a C/C++ compiler (`build-essential` on Ubuntu), because the LFM2
-translator is compiled during installation. uv downloads Python 3.14 if you do not have it.
+For Linux on x86-64 with glibc 2.35 or newer, such as Ubuntu 22.04, and a processor with AVX2. Get the
+`.AppImage` file and `SHA256SUMS` from the [releases page](https://github.com/MirkoLouis/image-translator/releases), then run
+this in the folder you saved them to:
+
+```
+sha256sum --check SHA256SUMS
+chmod +x Image-Translator-*.AppImage
+./Image-Translator-*.AppImage
+```
+
+The package is about 150 MB, and the app downloads about 260 MB of models when they are first needed.
+The package uses only the CPU; for the GPU, install from source.
+
+- **No FUSE:** if the app does not start and the error mentions FUSE, add `--appimage-extract-and-run`
+  to the last command.
+- **NixOS:** start it with `appimage-run ./Image-Translator-*.AppImage`.
+- **Other problems:** add `--check` to the last command, see
+  [Checking an installation](#checking-an-installation).
+
+## Installation from source
+
+You need Linux on x86-64, [uv](https://docs.astral.sh/uv/) and a C/C++ compiler (`build-essential` on
+Ubuntu), because the LFM2 translator is compiled during installation. uv downloads Python 3.14 if you
+do not have it.
 
 ```
 git clone https://github.com/MirkoLouis/image-translator.git
@@ -81,6 +102,15 @@ uv run python -m image_translator.cli --type screenshot INPUT OUTPUT.png
 
 `--help` lists the options for the models, the device and the log.
 
+### Checking an installation
+
+```
+uv run image-translator --check
+```
+
+This translates two built-in samples and prints one line per step. It downloads any missing models.
+Please include its output when you report a problem.
+
 ## GPU
 
 GPU reading is implemented and works on the one card it was tried with, an NVIDIA RTX 3050 Ti laptop
@@ -109,7 +139,7 @@ driver. If the GPU cannot be used, the CPU takes over and the status line says w
 | Finding text in manga | [comic-text-and-bubble-detector](https://huggingface.co/ogkalu/comic-text-and-bubble-detector) | Apache-2.0 |
 | Reading manga | [manga-ocr](https://huggingface.co/kha-white/manga-ocr-base), [ONNX version](https://huggingface.co/mayocream/manga-ocr-onnx) | Apache-2.0 |
 | Translating | [LFM2-350M-ENJP-MT](https://huggingface.co/LiquidAI/LFM2-350M-ENJP-MT-GGUF) by Liquid AI | [LFM 1.0](https://huggingface.co/LiquidAI/LFM2-350M-ENJP-MT-GGUF/blob/main/LICENSE) |
-| Translating | [OPUS-MT ja-en](https://github.com/Helsinki-NLP/OPUS-MT) (2019-12-18) by the University of Helsinki, converted to CTranslate2 | CC BY 4.0 |
+| Translating | [OPUS-MT ja-en](https://github.com/Helsinki-NLP/OPUS-MT) (2019-12-18) by the University of Helsinki, converted to CTranslate2 | Apache-2.0 or CC BY 4.0 |
 
 LFM 1.0 does not cover commercial use by organizations with an annual revenue of 10 million US
 dollars or more.

@@ -5,6 +5,7 @@ import ctypes
 import io
 from collections.abc import Iterator
 
+from image_translator.installation import is_packaged
 from image_translator.log import describe_error, get_logger
 
 CUDA_PROVIDERS = ["CUDAExecutionProvider", "CPUExecutionProvider"]
@@ -28,6 +29,8 @@ def prepare_gpu() -> str | None:
     import onnxruntime
 
     if "CUDAExecutionProvider" not in onnxruntime.get_available_providers():
+        if is_packaged():
+            return "this download supports only the CPU; run the app from source to use the GPU"
         return "the GPU version of ONNX Runtime is not installed"
     if not _load_driver():
         return "the NVIDIA driver was not found"

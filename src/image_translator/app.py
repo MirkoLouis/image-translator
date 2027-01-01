@@ -1,6 +1,7 @@
 """Start the desktop app."""
 
 import argparse
+import os
 import signal
 import sys
 import time
@@ -14,6 +15,7 @@ from PySide6.QtWidgets import QApplication
 
 from image_translator.model_store import MEGABYTE, ModelStore
 from image_translator.pipeline import Pipeline, create_default_pipeline
+from image_translator.self_check import run_check
 from image_translator.ui.main_window import MainWindow
 from image_translator.ui.worker import TranslationWorker
 
@@ -87,7 +89,16 @@ def main(arguments: list[str] | None = None) -> int:
         prog="image-translator", description="Translate Japanese screenshots and manga pages."
     )
     parser.add_argument("image", type=Path, nargs="?", help="image to open")
+    parser.add_argument(
+        "--check", action="store_true", help="test this installation without opening a window"
+    )
     chosen = parser.parse_args(arguments)
+    if chosen.check:
+        if chosen.image is not None:
+            parser.error("--check does not take an image.")
+        # Replaces the desktop's setting too, so that it also works where there is no display.
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        return run_check(lambda: create_default_pipeline(ModelStore()))
 
     application = QApplication.instance() or QApplication(sys.argv[:1])
     application.setApplicationName(APP_NAME)

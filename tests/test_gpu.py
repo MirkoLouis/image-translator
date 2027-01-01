@@ -1,6 +1,7 @@
 """Tests for the GPU option and its fallback to the CPU."""
 
 import logging
+import sys
 import weakref
 from dataclasses import replace
 from pathlib import Path
@@ -130,6 +131,16 @@ def test_cpu_only_package_gives_a_reason(monkeypatch, driver):
     """Without the CUDA build the driver is not even looked for."""
     monkeypatch.setattr(onnxruntime, "get_available_providers", lambda: CPU_ONLY)
     assert gpu.prepare_gpu() == "the GPU version of ONNX Runtime is not installed"
+    assert driver == []
+
+
+def test_packaged_copy_names_the_way_to_use_the_gpu(monkeypatch, driver):
+    """The download has no CUDA build, and installing one into it is impossible."""
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(onnxruntime, "get_available_providers", lambda: CPU_ONLY)
+    assert gpu.prepare_gpu() == (
+        "this download supports only the CPU; run the app from source to use the GPU"
+    )
     assert driver == []
 
 

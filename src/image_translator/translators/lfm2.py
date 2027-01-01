@@ -4,6 +4,7 @@ import contextlib
 import os
 
 from image_translator import model_catalog
+from image_translator.installation import is_packaged, missing_cpu_features
 from image_translator.model_store import ModelError, ModelStore
 
 SYSTEM_PROMPT = "Translate to English."
@@ -15,11 +16,23 @@ IMPORT_MESSAGE = (
 )
 
 
+def _require_cpu_features() -> None:
+    """Refuse a processor on which the packaged engine would crash the whole app."""
+    # From source the engine was compiled for this processor.
+    missing = missing_cpu_features() if is_packaged() else ()
+    if missing:
+        raise ModelError(
+            f"LFM2 cannot run on this processor (missing: {', '.join(missing)}). "
+            "Choose OPUS-MT instead."
+        )
+
+
 class Lfm2Translator:
     """Translation of each text as its own chat request."""
 
     def __init__(self, store: ModelStore) -> None:
         """Load the model on the CPU."""
+        _require_cpu_features()
         # Imported here so that only choosing this translator pays for loading llama.cpp.
         try:
             import llama_cpp

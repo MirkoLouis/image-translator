@@ -6,10 +6,12 @@ import logging
 import multiprocessing
 import os
 import re
+import ssl
 import subprocess
 import sys
 import threading
 import time
+import urllib.request
 import zipfile
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -231,6 +233,25 @@ def test_unsafe_url_is_refused(store: ModelStore, url: str) -> None:
     with pytest.raises(ModelError, match="https"):
         store.ensure(model(url))
     assert leftovers(store) == []
+
+
+def test_downloads_trust_the_bundled_certificates(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A packaged Python may look for the system's certificates in the wrong place."""
+    monkeypatch.setenv("SSL_CERT_FILE", "/absent/cert.pem")
+    monkeypatch.setenv("SSL_CERT_DIR", "/absent/certs")
+    handlers = []
+
+    def refuse(*given):
+        """Keep the handlers and stop before the network."""
+        handlers.extend(given)
+        raise OSError
+
+    monkeypatch.setattr(urllib.request, "build_opener", refuse)
+    with pytest.raises(OSError):
+        model_store._open("https://example.com/model.onnx")
+    (https,) = [item for item in handlers if isinstance(item, urllib.request.HTTPSHandler)]
+    assert https._context.cert_store_stats()["x509_ca"] > 100
+    assert https._context.check_hostname and https._context.verify_mode == ssl.CERT_REQUIRED
 
 
 @pytest.mark.parametrize("target", ["file:///etc/hostname", "http://example.com/model.onnx"])
