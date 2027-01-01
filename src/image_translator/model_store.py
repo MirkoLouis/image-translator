@@ -1,8 +1,10 @@
 """Download, verify, convert and locate model files; the app's only network access."""
 
 import argparse
+import errno
 import fcntl
 import hashlib
+import io
 import json
 import logging
 import os
@@ -19,26 +21,27 @@ from contextlib import contextmanager
 from functools import cache
 from http.client import HTTPException
 from pathlib import Path
+from typing import IO
 from urllib.parse import urlsplit
 
 import certifi
 
-from image_translator.model_catalog import ALL_FILES, OPUS_ZIP, ModelFile
+from image_translator.model_catalog import (
+    ALL_FILES,
+    OPUS_ARCHIVE,
+    ArchiveMember,
+    ModelArchive,
+    ModelFile,
+)
 
-MAX_DOWNLOAD_BYTES = 2 * 1024**3
+MAX_DOWNLOAD_BYTES = 512 * 1024**2
 TIMEOUT_SECONDS = 60
 CHUNK_BYTES = 1024 * 1024
 MEGABYTE = 1024 * 1024
 PARALLEL_DOWNLOADS = 3
 DOWNLOAD_COMMAND = "python -m image_translator.model_store --all"
 MANIFEST = "manifest.json"
-OPUS_MEMBERS = (
-    "decoder.yml",
-    "source.spm",
-    "target.spm",
-    "opus.spm32k-spm32k.vocab.yml",
-    "opus.spm32k-spm32k.transformer-align.model1.npz.best-perplexity.npz",
-)
+BOUNDED_COMPRESSION = (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
 TOKENIZERS = ("source.spm", "target.spm")
 
 ProgressCallback = Callable[[str, int, int], None]
@@ -88,7 +91,7 @@ class ModelStore:
 
     def ensure_opus(self, on_progress: ProgressCallback | None = None) -> Path:
         """Return the directory of the verified CTranslate2 OPUS-MT model."""
-        directory = self.root / f"opus-ja-en-{OPUS_ZIP.sha256[:16]}"
+        directory = self.root / f"opus-ja-en-{OPUS_ARCHIVE.sha256[:16]}"
         what = "Converted translation model"
         with _disk_errors(directory):
             if _is_converted(directory):
@@ -100,7 +103,7 @@ class ModelStore:
                     self._log_present(what)
                     return directory
                 _warn_if_damaged(what, directory)
-                _build_opus(self.ensure(OPUS_ZIP, on_progress), directory)
+                _build_opus(directory, on_progress or self.on_progress)
         return directory
 
     def _require_download(self, name: str, what: str, path: Path) -> None:
@@ -239,7 +242,7 @@ def _open(url: str):
     return urllib.request.build_opener(*handlers).open(url, timeout=TIMEOUT_SECONDS)
 
 
-def _receive(file: ModelFile) -> Iterator[tuple[bytes, int]]:
+def _receive(file: ModelFile | ModelArchive) -> Iterator[tuple[bytes, int]]:
     """Yield the response in chunks, each with the total size or 0 if unknown."""
     limit = file.size or MAX_DOWNLOAD_BYTES
     too_large = f"{file.name} is larger than expected. Try again later or update the app."
@@ -263,13 +266,18 @@ def _receive(file: ModelFile) -> Iterator[tuple[bytes, int]]:
         raise ModelError(f"The download of {file.name} was interrupted. Try again.")
 
 
-def _download(file: ModelFile, path: Path, on_progress: ProgressCallback | None) -> None:
-    """Fetch a model file and log how it went."""
+def _download(
+    file: ModelFile | ModelArchive, path: Path, on_progress: ProgressCallback | None
+) -> None:
+    """Fetch and verify a model file or archive and log how it went."""
     size = f" ({file.size / MEGABYTE:.1f} MB)" if file.size else ""
     _logger.info("Downloading %s%s.", file.name, size)
     start = time.monotonic()
     try:
-        _fetch(file, path, on_progress)
+        if isinstance(file, ModelArchive):
+            _fetch_archive(file, path, on_progress)
+        else:
+            _fetch(file, path, on_progress)
     except (ModelError, OSError) as error:
         _logger.warning("Download of %s failed: %s", file.name, _log_reason(error))
         raise
@@ -291,25 +299,54 @@ def _fetch(file: ModelFile, path: Path, on_progress: ProgressCallback | None) ->
     )
     temporary = Path(temporary_name)
     try:
-        digest = hashlib.sha256()
-        done = 0
         with os.fdopen(handle, "wb") as output:
-            for chunk, total in _receive(file):
-                output.write(chunk)
-                digest.update(chunk)
-                done += len(chunk)
-                if on_progress:
-                    on_progress(file.name, done, total)
-            output.flush()
-            os.fsync(output.fileno())
-        if digest.hexdigest() != file.sha256:
-            raise ModelError(
-                f"{file.name} failed verification and was discarded. "
-                "Try again; if it keeps failing, update the app."
-            )
+            sha256 = _save(file, output, on_progress)
+        if sha256 != file.sha256:
+            raise _failed_verification(file)
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def _fetch_archive(archive: ModelArchive, path: Path, on_progress: ProgressCallback | None) -> None:
+    """Fetch an archive and unpack its verified members next to it, into "source"."""
+    with path.open("wb") as output:
+        _save(archive, output, on_progress)
+    try:
+        _extract_members(archive, path, path.with_name("source"))
+    except OSError as error:
+        # A damaged offset makes zipfile seek to a negative position.
+        if error.errno != errno.EINVAL:
+            raise
+        raise _failed_verification(archive) from error
+    # A damaged zip can raise many other types, which zipfile does not document.
+    except Exception as error:
+        raise _failed_verification(archive) from error
+
+
+def _save(
+    file: ModelFile | ModelArchive, output: IO[bytes], on_progress: ProgressCallback | None
+) -> str:
+    """Write the response to disk and return its SHA-256."""
+    digest = hashlib.sha256()
+    done = 0
+    for chunk, total in _receive(file):
+        output.write(chunk)
+        digest.update(chunk)
+        done += len(chunk)
+        if on_progress:
+            on_progress(file.name, done, total)
+    output.flush()
+    os.fsync(output.fileno())
+    return digest.hexdigest()
+
+
+def _failed_verification(file: ModelFile | ModelArchive) -> ModelError:
+    """The error for a download that is not what the catalog expects."""
+    return ModelError(
+        f"{file.name} failed verification and was discarded. "
+        "Try again; if it keeps failing, update the app."
+    )
 
 
 def _is_converted(directory: Path) -> bool:
@@ -317,7 +354,7 @@ def _is_converted(directory: Path) -> bool:
     try:
         manifest = json.loads((directory / MANIFEST).read_bytes())
         files = manifest["files"]
-        if manifest["source_sha256"] != OPUS_ZIP.sha256:
+        if manifest["source_sha256"] != OPUS_ARCHIVE.sha256:
             return False
         if not {"model.bin", "config.json", *TOKENIZERS} <= files.keys():
             return False
@@ -329,12 +366,41 @@ def _is_converted(directory: Path) -> bool:
         return False
 
 
-def _extract_members(archive_path: Path, destination: Path) -> None:
-    """Write only the expected members, under names chosen here."""
-    with zipfile.ZipFile(archive_path) as archive:
-        for name in OPUS_MEMBERS:
-            with archive.open(name) as member, (destination / name).open("wb") as output:
-                shutil.copyfileobj(member, output)
+class _BoundedReader(io.BufferedReader):
+    """A file that refuses large reads, as zipfile loads a zip's whole directory in one."""
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        """Read like a normal file, but never more than CHUNK_BYTES."""
+        if size is None or not 0 <= size <= CHUNK_BYTES:
+            raise zipfile.BadZipFile("The zip needs too large a read")
+        return super().read(size)
+
+
+def _extract_members(archive: ModelArchive, path: Path, destination: Path) -> None:
+    """Write only the expected members, under names chosen here, and verify each."""
+    destination.mkdir()
+    with _BoundedReader(path.open("rb", buffering=0)) as file, zipfile.ZipFile(file) as opened:
+        for member in archive.members:
+            # zipfile limits how much it unpacks at once only for these.
+            if opened.getinfo(member.name).compress_type not in BOUNDED_COMPRESSION:
+                raise zipfile.BadZipFile(f"{member.name} has an unexpected compression")
+            target = destination / member.name
+            with opened.open(member.name) as source, target.open("wb") as output:
+                _copy_verified(source, member, output)
+
+
+def _copy_verified(source: IO[bytes], member: ArchiveMember, output: IO[bytes]) -> None:
+    """Copy a member, stopping before it can grow beyond its expected size."""
+    digest = hashlib.sha256()
+    remaining = member.size
+    while chunk := source.read(CHUNK_BYTES):
+        remaining -= len(chunk)
+        if remaining < 0:
+            break
+        output.write(chunk)
+        digest.update(chunk)
+    if remaining or digest.hexdigest() != member.sha256:
+        raise zipfile.BadZipFile(f"{member.name} is not the expected file")
 
 
 def _convert(source: Path, output: Path) -> None:
@@ -348,12 +414,12 @@ def _convert(source: Path, output: Path) -> None:
 def _write_manifest(model: Path) -> None:
     """Record the hash of every converted file."""
     files = {path.name: _file_sha256(path) for path in sorted(model.iterdir())}
-    manifest = {"source_sha256": OPUS_ZIP.sha256, "files": files}
+    manifest = {"source_sha256": OPUS_ARCHIVE.sha256, "files": files}
     (model / MANIFEST).write_text(json.dumps(manifest, indent=4), encoding="utf-8")
 
 
-def _build_opus(archive: Path, directory: Path) -> None:
-    """Convert in a temporary directory, then rename the result into place."""
+def _build_opus(directory: Path, on_progress: ProgressCallback | None) -> None:
+    """Download and convert in a temporary directory, then rename the result into place."""
     pattern = f"{directory.name}.*.tmp"
     for stale in directory.parent.glob(pattern):
         shutil.rmtree(stale, ignore_errors=True)
@@ -361,12 +427,13 @@ def _build_opus(archive: Path, directory: Path) -> None:
         dir=directory.parent, prefix=f"{directory.name}.", suffix=".tmp"
     ) as work_name:
         work = Path(work_name)
-        source, model = work / "source", work / "model"
-        source.mkdir()
+        archive, source, model = work / "archive.zip", work / "source", work / "model"
+        _download(OPUS_ARCHIVE, archive, on_progress)
+        # Frees its space for the conversion; the converted model needs no archive.
+        archive.unlink()
         _logger.info("Converting the translation model.")
         start = time.monotonic()
         try:
-            _extract_members(archive, source)
             _convert(source, model)
             for name in TOKENIZERS:
                 shutil.copyfile(source / name, model / name)

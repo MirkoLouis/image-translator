@@ -15,7 +15,7 @@
 - `uv run image-translator` stays the only command needed from source, GPU included.
 - Packages contain no NVIDIA file. The LFM2 engine in them contains no AVX-512 code.
 - Packages are built on `ubuntu-22.04` and need glibc 2.35 or older.
-- License: `GPL-3.0-or-later`. Version: `0.1.0`. Repository: `MirkoLouis/image-translator`, public.
+- License: `GPL-3.0-or-later`. Version: `1.0.0` (changed from 0.1.0 by the author on 2027-01-02). Repository: `MirkoLouis/image-translator`, public.
 - Workflows: `permissions: contents: read`; only the release job gets `contents: write`. Actions are pinned by commit hash with the version in a comment. Downloaded tools are checked against a SHA-256.
 - The author's own images and their text never enter git, logs, CI or screenshots.
 - Every `gh` write, push, merge and release needs the author's approval first. The author does all visual checks and starts the AppImage.
@@ -190,9 +190,9 @@ Steps, in order: version, processor features, screenshot sample with PP-OCRv6 an
 - [ ] **Step 4:** Run `spec-reviewer` on the branch; fix blocking gaps. With approval: push and open the pull request. Expected: `ci`, `build` and both `check` jobs are green. Record the package size in the README.
 - [ ] **Step 5:** The author downloads the built file and tries it on the NixOS host: start, open, paste, translate, save, GPU message. Fix what fails, then merge with approval.
 
-### Task 9: Release 0.1.0
+### Task 9: Release 1.0.0
 
-- [ ] With approval: tag `v0.1.0` on `main` and push the tag. Expected: a draft release with the AppImage and `SHA256SUMS`.
+- [ ] With approval: tag `v1.0.0` on `main` and push the tag. Expected: a draft release with the AppImage and `SHA256SUMS`.
 - [ ] Write the release notes: what it does, how to start it, CPU only, known limits.
 - [ ] The author starts the file from the draft and then publishes the release.
 - [ ] Record the result in the ledger and memory. Next: the design for Windows.
