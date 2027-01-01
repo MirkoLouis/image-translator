@@ -81,6 +81,15 @@ uv run python -m image_translator.cli --type screenshot INPUT OUTPUT.png
 
 `--help` lists the options for the models, the device and the log.
 
+### Checking an installation
+
+```
+uv run image-translator --check
+```
+
+This translates two built-in samples and prints one line per step. It downloads any missing models.
+Please include its output when you report a problem.
+
 ## GPU
 
 GPU reading is implemented and works on the one card it was tried with, an NVIDIA RTX 3050 Ti laptop
