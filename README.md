@@ -22,8 +22,8 @@ chmod +x Image-Translator-*.AppImage
 ./Image-Translator-*.AppImage
 ```
 
-The app downloads about 260 MB of models when they are first needed. The package uses only the CPU;
-for the GPU, install from source.
+The package is about 150 MB, and the app downloads about 260 MB of models when they are first needed.
+The package uses only the CPU; for the GPU, install from source.
 
 - **No FUSE:** if the app does not start and the error mentions FUSE, add `--appimage-extract-and-run`
   to the last command.
@@ -139,7 +139,7 @@ driver. If the GPU cannot be used, the CPU takes over and the status line says w
 | Finding text in manga | [comic-text-and-bubble-detector](https://huggingface.co/ogkalu/comic-text-and-bubble-detector) | Apache-2.0 |
 | Reading manga | [manga-ocr](https://huggingface.co/kha-white/manga-ocr-base), [ONNX version](https://huggingface.co/mayocream/manga-ocr-onnx) | Apache-2.0 |
 | Translating | [LFM2-350M-ENJP-MT](https://huggingface.co/LiquidAI/LFM2-350M-ENJP-MT-GGUF) by Liquid AI | [LFM 1.0](https://huggingface.co/LiquidAI/LFM2-350M-ENJP-MT-GGUF/blob/main/LICENSE) |
-| Translating | [OPUS-MT ja-en](https://github.com/Helsinki-NLP/OPUS-MT) (2019-12-18) by the University of Helsinki, converted to CTranslate2 | CC BY 4.0 |
+| Translating | [OPUS-MT ja-en](https://github.com/Helsinki-NLP/OPUS-MT) (2019-12-18) by the University of Helsinki, converted to CTranslate2 | Apache-2.0 or CC BY 4.0 |
 
 LFM 1.0 does not cover commercial use by organizations with an annual revenue of 10 million US
 dollars or more.
