@@ -4,6 +4,12 @@ A desktop app that translates the Japanese text in game screenshots and manga pa
 English over the original and shows both images side by side. Everything runs on your own computer:
 the network is used only to download the models.
 
+![The app window with a visual novel scene: the Japanese original on the left, the English version on the right](docs/images/screenshot.png)
+
+![The app window with a three-panel manga page whose speech bubbles are translated into English](docs/images/manga.png)
+
+The pictures in these screenshots were drawn for this project.
+
 ## Installation
 
 There is no ready-made download yet. To run the app from its source code you need Linux on x86-64,
@@ -65,6 +71,8 @@ distrobox enter CONTAINER -- bash -c "cd /path/to/image-translator && uv run ima
 The log lists every step with sizes and times. It never contains text from your images and is not
 written to disk.
 
+![The app window with the log open below the images, listing each step with its time](docs/images/log.png)
+
 ### Command line
 
 ```
@@ -87,7 +95,8 @@ driver. If the GPU cannot be used, the CPU takes over and the status line says w
 - Only Japanese to English.
 - The models are small. Expect mistakes, above all with slang, names and explicit terms. Nothing is
   filtered or censored on purpose.
-- Text over detailed artwork leaves a visible patch of plain color.
+- Text over detailed artwork leaves a visible patch of plain color. In manga, the patch can cut
+  small gaps into the outline of a speech bubble.
 - English that does not fit its space is shortened in the image; pointing at it shows all of it.
 - Images over 50 MB or 50 megapixels are refused.
 - A model download cannot be cancelled. Closing the window during one takes about 5 seconds.
