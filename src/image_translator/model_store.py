@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import shutil
+import ssl
 import sys
 import tempfile
 import time
@@ -19,6 +20,8 @@ from functools import cache
 from http.client import HTTPException
 from pathlib import Path
 from urllib.parse import urlsplit
+
+import certifi
 
 from image_translator.model_catalog import ALL_FILES, OPUS_ZIP, ModelFile
 
@@ -214,13 +217,22 @@ class _CheckedRedirects(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(request, response, code, message, headers, new_url)
 
 
+def _tls_context() -> ssl.SSLContext:
+    """Verify servers against the system's certificates and the bundled ones."""
+    # A packaged Python may look for the system's in a place this distribution does not use.
+    # They are kept because company proxies add their own there.
+    context = ssl.create_default_context()
+    context.load_verify_locations(certifi.where())
+    return context
+
+
 def _open(url: str):
     """Open a checked URL with a socket timeout."""
     if not _is_allowed_url(url):
         # A query string can carry a token, and this message reaches the log.
         shown = url.partition("?")[0]
         raise ModelError(f"Refusing to download from {shown}: only https addresses are allowed.")
-    handlers = [_CheckedRedirects()]
+    handlers = [_CheckedRedirects(), urllib.request.HTTPSHandler(context=_tls_context())]
     # A proxy from the environment must not receive loopback requests.
     if urlsplit(url).scheme == "http":
         handlers.append(urllib.request.ProxyHandler({}))
