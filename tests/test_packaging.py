@@ -1,7 +1,7 @@
 """The scripts that gather license texts and inspect a finished package."""
 
 import subprocess
-from importlib.metadata import Distribution, PathDistribution
+from importlib.metadata import Distribution, PathDistribution, version
 from pathlib import Path
 
 import collect_licenses
@@ -98,6 +98,23 @@ def test_empty_list_of_system_libraries_is_an_error(tmp_path: Path) -> None:
         collect_licenses.read_system_libraries(listed)
 
 
+@pytest.mark.parametrize("notices", [None, "", "Code from other projects inside Qt 6.11.0\n"])
+def test_notices_of_another_qt_version_are_refused(tmp_path: Path, notices: str | None) -> None:
+    """A new Qt can contain new code, whose terms the old texts would leave out."""
+    if notices is not None:
+        (tmp_path / collect_licenses.QT_NOTICES).write_text(notices)
+
+    with pytest.raises(SystemExit, match="update_qt_notices"):
+        collect_licenses.check_qt_notices(tmp_path, "6.12.1")
+
+
+def test_notices_in_the_repository_fit_the_installed_qt() -> None:
+    """This fails when PySide6 is updated without the notices."""
+    folder = collect_licenses.SUPPLIED / "pyside6-essentials"
+
+    collect_licenses.check_qt_notices(folder, version("pyside6-essentials"))
+
+
 def _package(folder: Path, *extra: str) -> Path:
     """A folder like the finished program, with fake libraries."""
     for name in ("llama_cpp/lib/libggml-cpu.so", "libfoo.so.1", *extra):
@@ -140,6 +157,24 @@ def test_library_that_belongs_to_the_system_is_reported(tmp_path: Path, name: st
     problems = inspect_package.find_problems(_package(tmp_path, name), _objdump())
 
     assert [name in problem for problem in problems] == [True]
+
+
+def test_needed_library_that_is_nowhere_is_reported(tmp_path: Path) -> None:
+    """The build computer lacked it, so the program would fail on other computers too."""
+    headers = OLD_ENOUGH + "  NEEDED               libxcb-cursor.so.0\n"
+
+    problems = inspect_package.find_problems(_package(tmp_path), _objdump(headers=headers))
+
+    assert len(problems) == 1
+    assert "libxcb-cursor.so.0" in problems[0]
+
+
+@pytest.mark.parametrize("name", ["libfoo.so.1", "libc.so.6", "libGL.so.1", "libX11.so.6"])
+def test_needed_library_from_the_package_or_system_is_fine(tmp_path: Path, name: str) -> None:
+    """It is there when the program starts."""
+    headers = OLD_ENOUGH + f"  NEEDED               {name}\n"
+
+    assert inspect_package.find_problems(_package(tmp_path), _objdump(headers=headers)) == []
 
 
 @pytest.mark.parametrize("marker", [b"mkl_blas_avx2", b"ippicvCopy_8u", b"__cudaRegisterFatBinary"])

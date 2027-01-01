@@ -25,7 +25,7 @@ jobs:
     timeout-minutes: 90
     outputs:
       version: ${{ steps.version.outputs.version }}
-      models: ${{ hashFiles('src/image_translator/model_catalog.py') }}
+      models: ${{ steps.models.outputs.hash }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -39,6 +39,9 @@ jobs:
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Identify the models, as the check job has no source code
+        id: models
+        run: echo "hash=${{ hashFiles('src/image_translator/model_catalog.py') }}" >> "$GITHUB_OUTPUT"
       - name: Install the system libraries that Qt loads, which the package takes along
         run: |
           sudo apt-get update

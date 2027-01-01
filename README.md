@@ -12,8 +12,8 @@ The pictures in these screenshots were drawn for this project.
 
 ## Download
 
-For Linux on x86-64 with glibc 2.35 or newer, such as Ubuntu 22.04. Get the `.AppImage` file and
-`SHA256SUMS` from the [releases page](https://github.com/MirkoLouis/image-translator/releases), then run
+For Linux on x86-64 with glibc 2.35 or newer, such as Ubuntu 22.04, and a processor with AVX2. Get the
+`.AppImage` file and `SHA256SUMS` from the [releases page](https://github.com/MirkoLouis/image-translator/releases), then run
 this in the folder you saved them to:
 
 ```

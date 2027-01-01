@@ -22,6 +22,7 @@ PROPRIETARY_CODE = {
 # list: https://github.com/AppImage/pkg2appimage/blob/master/excludelist
 SYSTEM_LIBRARIES = {
     "libEGL.so.1",
+    "libGL.so.1",
     "libX11-xcb.so.1",
     "libX11.so.6",
     "libcom_err.so.2",
@@ -38,7 +39,18 @@ SYSTEM_LIBRARIES = {
     "libxcb.so.1",
     "libz.so.1",
 }
+GLIBC_LIBRARIES = {
+    "ld-linux-x86-64.so.2",
+    "libc.so.6",
+    "libdl.so.2",
+    "libm.so.6",
+    "libpthread.so.0",
+    "libresolv.so.2",
+    "librt.so.1",
+    "libutil.so.1",
+}
 ENGINE = "libggml-cpu.so"
+NEEDED_LIBRARY = re.compile(r"^\s*NEEDED\s+(\S+)", re.MULTILINE)
 GLIBC_VERSION = re.compile(r"\bGLIBC_(\d+)\.(\d+)")
 # This name has no number; glibc has it since 2.36.
 GLIBC_2_36_FEATURE = "GLIBC_ABI_DT_RELR"
@@ -67,6 +79,7 @@ def find_problems(folder: Path, objdump: Objdump) -> list[str]:
         for file in files
         if file.name in SYSTEM_LIBRARIES
     ]
+    needed_by: dict[str, Path] = {}
     for file in files:
         content = file.read_bytes()
         if not content.startswith(b"\x7fELF"):
@@ -77,9 +90,17 @@ def find_problems(folder: Path, objdump: Objdump) -> list[str]:
             for marker, owner in PROPRIETARY_CODE.items()
             if marker in content
         ]
-        needed = _needed_glibc(objdump("-p", file))
+        headers = objdump("-p", file)
+        for library in NEEDED_LIBRARY.findall(headers):
+            needed_by.setdefault(library, name)
+        needed = _needed_glibc(headers)
         if needed > NEWEST_GLIBC:
             problems.append(f"{name} needs glibc {needed[0]}.{needed[1]}")
+    available = {file.name for file in files} | SYSTEM_LIBRARIES | GLIBC_LIBRARIES
+    problems += [
+        f"{library} is missing, but {needed_by[library]} needs it"
+        for library in sorted(needed_by.keys() - available)
+    ]
     return problems + _engine_problems(files, objdump)
 
 

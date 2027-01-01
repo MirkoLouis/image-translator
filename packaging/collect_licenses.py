@@ -14,6 +14,7 @@ PROJECT = Path(__file__).parents[1]
 # Texts for what does not bring its own, one folder for each component.
 SUPPLIED = Path(__file__).with_name("licenses")
 LICENSE_NAME = re.compile(r"licen[cs]e|copying|notice|third.?party|authors", re.IGNORECASE)
+QT_NOTICES = "THIRD-PARTY-NOTICES.qt.txt"
 CODE_SUFFIXES = {".py", ".pyc", ".pyi"}
 
 SOURCES = """Where to get the source code
@@ -24,8 +25,11 @@ Image Translator {app}
 Qt {qt} and Qt for Python (PySide6, shiboken6) {qt}, under the LGPL 3.0
   https://download.qt.io/official_releases/qt/
   https://download.qt.io/official_releases/QtForPython/pyside6/
-  Code from other projects inside Qt: https://doc.qt.io/qt-6/licenses-used-in-qt.html
   Qt's libraries are separate files in this package, so you can replace them with your own build.
+
+The start of the AppImage file, which contains libfuse 3.15.0 under the LGPL 2.1
+  https://github.com/AppImage/type2-runtime/tree/20251108 (with the build scripts and the patch)
+  https://github.com/libfuse/libfuse/releases/tag/fuse-3.15.0
 
 Libraries from Ubuntu
 """
@@ -41,6 +45,7 @@ def main() -> None:
     arguments = parser.parse_args()
     libraries = read_system_libraries(arguments.system_libraries)
 
+    check_qt_notices(SUPPLIED / "pyside6-essentials", version("pyside6-essentials"))
     supplied = copy_supplied_licenses(SUPPLIED, arguments.output)
     # Build tools are included too: PyInstaller's start program is part of the package.
     missing = copy_package_licenses(distributions(), supplied, arguments.output)
@@ -62,6 +67,19 @@ def read_system_libraries(listed: Path) -> list[Path]:
     if not libraries:
         sys.exit(f"{listed} names no library, so the build did not record them")
     return libraries
+
+
+def check_qt_notices(folder: Path, qt: str) -> None:
+    """Stop if the texts for the code inside Qt belong to another version of Qt."""
+    notices = folder / QT_NOTICES
+    title = notices.read_text().partition("\n")[0] if notices.is_file() else ""
+    if title != qt_notices_title(qt):
+        sys.exit(f"{notices} is not for Qt {qt}; run packaging/update_qt_notices.py")
+
+
+def qt_notices_title(qt: str) -> str:
+    """The first line of the notices, which names their version."""
+    return f"Code from other projects inside Qt {qt}"
 
 
 def copy_supplied_licenses(supplied: Path, output: Path) -> set[str]:

@@ -40,7 +40,8 @@ fi
 
 # Qt's GTK plugin would bring in all of GTK if the build computer has it. File dialogs look native
 # without it too, through the desktop portal.
-rm -f "$("$python" -c 'import PySide6; print(PySide6.__path__[0])')/Qt/plugins/platformthemes/libqgtk3.so"
+pyside=$("$python" -c 'import PySide6; print(PySide6.__path__[0])')
+rm -f "$pyside/Qt/plugins/platformthemes/libqgtk3.so"
 
 folder=build/AppDir
 rm -rf "$folder"
