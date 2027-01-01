@@ -61,6 +61,8 @@ class FakeTranslator:
 def build(fake):
     def create(name, *unused):
         if name in CRASHING:
+            # Some machines make the libraries print warnings, which explain nothing.
+            print("a harmless warning", file=sys.stderr, flush=True)
             os._exit(7)
         if name in BROKEN:
             raise RuntimeError(f"fake {{name}} broke")
@@ -195,7 +197,7 @@ def test_failed_candidate_is_reported_not_hidden(tmp_path, folders, models_prese
 
 
 def test_crashed_candidate_is_reported(tmp_path, folders, models_present):
-    """A process that dies without output counts as failed."""
+    """A process that dies without an exception names its exit code, not its last output."""
     code, report = _run(tmp_path, folders, "--full", crashing=["small"])
     assert code == 1
     assert _status(report, "small") == "failed: exit code 7"
