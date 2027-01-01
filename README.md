@@ -4,17 +4,21 @@ A desktop app that translates the Japanese text in game screenshots and manga pa
 English over the original and shows both images side by side. Everything runs on your own computer:
 the network is used only to download the models.
 
-## Setup
+## Installation
 
-You need Linux on x86-64, Python 3.14, [uv](https://docs.astral.sh/uv/) and a C/C++ compiler
-(`build-essential` on Ubuntu), because the LFM2 translator is compiled during installation.
+There is no ready-made download yet. To run the app from its source code you need Linux on x86-64,
+[uv](https://docs.astral.sh/uv/) and a C/C++ compiler (`build-essential` on Ubuntu), because the LFM2
+translator is compiled during installation. uv downloads Python 3.14 if you do not have it.
 
 ```
+git clone https://github.com/MirkoLouis/image-translator.git
+cd image-translator
 uv run image-translator
 ```
 
-The first start installs everything into `.venv`, which takes about 3 GB. Most of that is the
-NVIDIA libraries, which are installed even if you use only the CPU.
+The last command is also how you start the app later. The first time it installs everything into
+`.venv`, which takes about 3 GB. Most of that is the NVIDIA libraries, which are installed even if you
+use only the CPU. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to leave them out.
 
 Models are downloaded when they are first needed and checked against fixed hashes. The default
 choices need about 260 MB, and all models together about 1.1 GB. To download them all beforehand:
@@ -56,9 +60,7 @@ distrobox enter CONTAINER -- bash -c "cd /path/to/image-translator && uv run ima
 
 - **Reader:** PP-OCRv6 is the default for screenshots. Manga uses its own detector in two sizes.
 - **Translator:** LFM2 is the default. OPUS-MT is faster, but gets confused by longer text.
-- **Device:** the CPU is the default. The GPU needs an NVIDIA card and gives faster reading;
-  translation always runs on the CPU. If the GPU cannot be used, the CPU takes over and the status
-  line says why.
+- **Device:** the CPU is the default. See [GPU](#gpu) for the other choice.
 
 The log lists every step with sizes and times. It never contains text from your images and is not
 written to disk.
@@ -70,6 +72,15 @@ uv run python -m image_translator.cli --type screenshot INPUT OUTPUT.png
 ```
 
 `--help` lists the options for the models, the device and the log.
+
+## GPU
+
+GPU reading is implemented and works on the one card it was tried with, an NVIDIA RTX 3050 Ti laptop
+GPU on Linux. Other cards are untested, so some tinkering may be needed. The CPU is the default and
+the recommended choice, because it works on the widest range of computers.
+
+The GPU makes reading faster; translation always runs on the CPU. You need an NVIDIA card and its
+driver. If the GPU cannot be used, the CPU takes over and the status line says why.
 
 ## Known limits
 
@@ -96,12 +107,11 @@ dollars or more.
 
 ## Development
 
-```
-uv run ruff check src tests benchmarks
-uv run pytest -n 4 -m "not models and not gpu" --basetemp=.pytest_tmp_unit
-uv run pytest -m models --basetemp=.pytest_tmp_models
-uv run pytest -m gpu --basetemp=.pytest_tmp_gpu
-```
+[CONTRIBUTING.md](CONTRIBUTING.md) explains the setup, the tests and the source folders. This project
+was written with AI, see [AI_DISCLOSURE.md](AI_DISCLOSURE.md).
 
-The `models` tests need the downloaded models, and the `gpu` tests a working NVIDIA GPU. The design
-and the plan are in `docs/superpowers`.
+## License
+
+[GPL-3.0-or-later](LICENSE). You may use, change and share this app. If you distribute it or a changed
+version, you must offer the source code under the same license. The models have their own licenses,
+listed above.
