@@ -11,9 +11,9 @@ from image_translator.samples import SAMPLES
 
 EXPECTED_LINES = {
     ImageType.SCREENSHOT: (
-        "旅人",
-        "この先の森には、古い塔があるそうです。",
-        "明日の朝、一緒に行きませんか？",
+        "美咲",
+        "今日は夕日がとてもきれいですね。",
+        "もう少し一緒に歩きませんか？",
         "はい",
         "いいえ",
     ),

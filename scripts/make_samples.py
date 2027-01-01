@@ -5,6 +5,7 @@ import math
 import random
 from pathlib import Path
 
+from heroine import draw_heroine
 from make_fixtures import BLACK, WHITE, draw_vertical_text
 from PIL import Image, ImageDraw, ImageFont
 
@@ -20,10 +21,9 @@ SUN = (255, 214, 150)
 FAR_HILLS = (112, 70, 112)
 NEAR_HILLS = (58, 42, 82)
 FOREST = (30, 26, 56)
-PANEL = (20, 22, 48)
-PANEL_BORDER = (206, 190, 150)
-NAME = (255, 220, 140)
-SELECTED = (74, 78, 130)
+PANEL = (26, 24, 54, 225)
+PANEL_BORDER = (255, 206, 190)
+NAME_PLATE = (176, 70, 92, 255)
 MANGA_SIZE = (900, 1280)
 LIGHT_GRAY = (222, 222, 222)
 MIDDLE_GRAY = (168, 168, 168)
@@ -47,12 +47,10 @@ def evening_sky() -> Image.Image:
 
 
 def draw_scenery(draw: ImageDraw.ImageDraw) -> None:
-    """Draw the sun, hills, a tower and a row of trees."""
-    draw.ellipse(scaled((860, 250, 980, 370)), fill=SUN)
+    """Draw the sun, hills and a row of trees."""
+    draw.ellipse(scaled((210, 215, 330, 335)), fill=SUN)
     far = ((0, 400), (180, 290), (380, 390), (590, 270), (820, 400), (1060, 300), (1280, 390))
     draw.polygon(scaled((*far, (1280, 720), (0, 720))), fill=FAR_HILLS)
-    draw.rectangle(scaled((570, 170, 612, 430)), fill=NEAR_HILLS)
-    draw.polygon(scaled(((558, 172), (591, 110), (624, 172))), fill=NEAR_HILLS)
     near = ((0, 440), (260, 370), (540, 430), (800, 380), (1280, 450))
     draw.polygon(scaled((*near, (1280, 720), (0, 720))), fill=NEAR_HILLS)
     for x in range(-20, 1300, 46):
@@ -61,29 +59,39 @@ def draw_scenery(draw: ImageDraw.ImageDraw) -> None:
         draw.polygon(scaled(tree), fill=FOREST)
 
 
-def draw_game_panel(draw: ImageDraw.ImageDraw, box: tuple[int, int, int, int]) -> None:
-    """Draw one bordered menu panel."""
-    draw.rounded_rectangle(
-        scaled(box), radius=12 * SMOOTHING, fill=PANEL, outline=PANEL_BORDER, width=3 * SMOOTHING
-    )
+def add_game_panels(image: Image.Image) -> Image.Image:
+    """Return the scene with a see-through text box, a name plate and two choices."""
+    panels = Image.new("RGBA", image.size)
+    draw = ImageDraw.Draw(panels)
+    for box, color in (
+        ((40, 500, 1240, 700), PANEL),
+        ((80, 440, 260, 504), NAME_PLATE),
+        ((900, 170, 1220, 240), PANEL),
+        ((900, 290, 1220, 360), PANEL),
+    ):
+        draw.rounded_rectangle(
+            scaled(box),
+            radius=18 * SMOOTHING,
+            fill=color,
+            outline=PANEL_BORDER,
+            width=3 * SMOOTHING,
+        )
+    return Image.alpha_composite(image.convert("RGBA"), panels).convert("RGB")
 
 
 def make_dialogue(regular: Path, bold: Path, output: Path) -> None:
-    """Draw a game scene with a dialogue box, a name plate and two choices."""
+    """Draw a visual novel scene with a heroine, her words and two choices."""
     image = evening_sky()
-    draw = ImageDraw.Draw(image)
-    draw_scenery(draw)
-    for box in ((60, 500, 1220, 690), (90, 440, 250, 502), (1000, 290, 1220, 480)):
-        draw_game_panel(draw, box)
-    draw.rectangle(scaled((1016, 312, 1204, 378)), fill=SELECTED)
-    image = image.resize(DIALOGUE_SIZE, Image.Resampling.LANCZOS)
+    draw_scenery(ImageDraw.Draw(image))
+    draw_heroine(image, (560 * SMOOTHING, 190 * SMOOTHING), 1.25 * SMOOTHING)
+    image = add_game_panels(image).resize(DIALOGUE_SIZE, Image.Resampling.LANCZOS)
     draw = ImageDraw.Draw(image)
     text_font = ImageFont.truetype(regular, 34)
-    draw.text((170, 470), "旅人", font=ImageFont.truetype(bold, 32), fill=NAME, anchor="mm")
-    draw.text((110, 535), "この先の森には、古い塔があるそうです。", font=text_font, fill=WHITE)
-    draw.text((110, 605), "明日の朝、一緒に行きませんか？", font=text_font, fill=WHITE)
-    draw.text((1060, 320), "はい", font=text_font, fill=WHITE)
-    draw.text((1060, 406), "いいえ", font=text_font, fill=WHITE)
+    draw.text((170, 471), "美咲", font=ImageFont.truetype(bold, 32), fill=WHITE, anchor="mm")
+    draw.text((90, 548), "今日は夕日がとてもきれいですね。", font=text_font, fill=WHITE)
+    draw.text((90, 618), "もう少し一緒に歩きませんか？", font=text_font, fill=WHITE)
+    draw.text((1060, 204), "はい", font=text_font, fill=WHITE, anchor="mm")
+    draw.text((1060, 324), "いいえ", font=text_font, fill=WHITE, anchor="mm")
     image.save(output, optimize=True)
 
 

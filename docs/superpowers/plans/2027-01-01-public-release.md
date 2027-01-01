@@ -98,7 +98,7 @@ Content, all invented:
 
 | Image | Size | Look | Text |
 |---|---|---|---|
-| `dialogue.png` | 1280x720 | Evening sky in flat colors, hills, a dialogue box with a name plate, two menu entries | `旅人`; `この先の森には、古い塔があるそうです。`; `明日の朝、一緒に行きませんか？`; `はい`; `いいえ` |
+| `dialogue.png` | 1280x720 | A visual novel scene: a heroine before an evening sky and hills, a text box with a name plate, two choices | `美咲`; `今日は夕日がとてもきれいですね。`; `もう少し一緒に歩きませんか？`; `はい`; `いいえ` |
 | `manga.png` | 900x1280 | Three panels with simple shapes and a bubble in each, vertical text | `雨が降ってきた`; `傘を忘れたの？`; `一緒に帰ろう` |
 
 - [ ] **Step 1:** Write `tests/test_samples.py`, marked `models`: each sample is read and translated with the default options for its type; every line above is found within an edit distance of 1, and every block has status `TRANSLATED`.
