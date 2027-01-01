@@ -8,7 +8,7 @@
 set -euo pipefail
 
 if [[ $# -ne 1 || ! $1 =~ ^[0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.-]*$ ]]; then
-    echo "Usage: build_appimage.sh VERSION (for example 0.1.0)" >&2
+    echo "Usage: build_appimage.sh VERSION (for example 1.0.0)" >&2
     exit 2
 fi
 version=$1

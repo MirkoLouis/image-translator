@@ -120,7 +120,7 @@ apply. Least privilege applies to the workflows, as described above.
    groups, `ci.yml`.
 3. **Pull request 2, package:** CPU feature check, `--check`, PyInstaller and AppImage build,
    `release.yml`.
-4. **Release 0.1.0:** tag, author tries the draft, author publishes it.
+4. **Release 1.0.0:** tag, author tries the draft, author publishes it.
 
 Creating the repository, every push and publishing the release each need the author's approval.
 
@@ -139,7 +139,8 @@ Creating the repository, every push and publishing the release each need the aut
 
 - `GPL-3.0-or-later` instead of `-only`: allows a later GPL version, the Free Software Foundation's
   recommended form.
-- Version 0.1.0 and a draft release, because nobody else has run the app yet.
+- Version 1.0.0, decided by the author on 2027-01-02 in place of 0.1.0. It starts as a draft release,
+  because nobody else has run the app yet.
 - `--check` as a user-visible option.
 
 ## Risks
