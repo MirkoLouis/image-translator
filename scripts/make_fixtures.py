@@ -1,4 +1,4 @@
-"""Regenerate the committed test images: python scripts/make_fixtures.py FONT."""
+"""Regenerate the committed test images: uv run python scripts/make_fixtures.py FONT."""
 
 import argparse
 from pathlib import Path

@@ -57,6 +57,7 @@ GPU. Say in your pull request which of them you ran.
 ## Adding a model
 
 1. Add its files to `model_catalog.py`, with an address that names a fixed version, and the SHA-256.
+   List them in `ALL_FILES` too, so that `model_store --all` downloads them.
 2. Write a class that follows `readers/base.py` or `translators/base.py`.
 3. Add the choice to `options.py` and create it in `pipeline.py`.
 4. Add a `models` test, and the model with its license to the table in the README.

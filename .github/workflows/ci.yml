@@ -16,6 +16,9 @@ jobs:
   ci:
     runs-on: ubuntu-26.04
     timeout-minutes: 30
+    env:
+      # Runners differ in processor, and the compiled LFM2 engine is cached between them.
+      CMAKE_ARGS: -DGGML_NATIVE=OFF
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -32,6 +35,8 @@ jobs:
           enable-cache: true
           # Keeps the compiled LFM2 engine, but not the files that are quick to download.
           prune-cache: true
+          # uv does not notice changed compiler settings, so they need a cache of their own.
+          cache-suffix: portable-engine
       - run: uv sync --frozen --no-default-groups --group cpu --group dev
       - run: uv run --no-sync ruff check src tests benchmarks scripts
       - run: uv run --no-sync pytest -n 4 -m "not models and not gpu"

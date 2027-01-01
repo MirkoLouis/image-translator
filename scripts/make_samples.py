@@ -1,4 +1,4 @@
-"""Regenerate the sample images: python scripts/make_samples.py REGULAR_FONT BOLD_FONT."""
+"""Regenerate the sample images: uv run python scripts/make_samples.py REGULAR BOLD."""
 
 import argparse
 import math
