@@ -550,6 +550,54 @@ def test_archive_without_the_expected_model_is_discarded(
     assert store.ensure_opus().is_dir()
 
 
+def test_huge_zip_directory_is_refused_before_it_is_loaded(
+    store: ModelStore, server: FakeServer, monkeypatch: pytest.MonkeyPatch, conversions: list
+) -> None:
+    """Countless tiny entries cannot fill the memory, although the needed files are valid."""
+    entries = {f"{number:05}{'x' * 200}": b"" for number in range(5000)}
+    data = opus_zip(**entries)
+    parsed = []
+    original = zipfile.ZipInfo.__init__
+
+    def count(self, *arguments, **options) -> None:
+        """Count the entries that are turned into objects."""
+        parsed.append(1)
+        original(self, *arguments, **options)
+
+    monkeypatch.setattr(zipfile.ZipInfo, "__init__", count)
+    serve_opus(server, monkeypatch, data)
+    with pytest.raises(ModelError, match="failed verification"):
+        store.ensure_opus()
+    assert parsed == [] and conversions == [] and leftovers(store) == []
+
+
+def test_archive_download_has_a_limit(
+    store: ModelStore, server: FakeServer, monkeypatch: pytest.MonkeyPatch, conversions: list
+) -> None:
+    """An archive of unknown size cannot fill the disk."""
+    monkeypatch.setattr(model_store, "MAX_DOWNLOAD_BYTES", 100)
+    serve_opus(server, monkeypatch, opus_zip())
+    with pytest.raises(ModelError, match="larger than expected"):
+        store.ensure_opus()
+    assert conversions == [] and leftovers(store) == []
+
+
+def test_impossible_offset_counts_as_a_bad_download(
+    store: ModelStore, server: FakeServer, monkeypatch: pytest.MonkeyPatch, conversions: list
+) -> None:
+    """A damaged offset is not reported as a problem with the user's disk."""
+
+    def fail(*arguments: object) -> None:
+        """Fail as a seek to a negative position does."""
+        raise OSError(22, "Invalid argument")
+
+    monkeypatch.setattr(model_store, "_copy_verified", fail)
+    serve_opus(server, monkeypatch, opus_zip())
+    with pytest.raises(ModelError, match="failed verification"):
+        store.ensure_opus()
+    assert conversions == [] and leftovers(store) == []
+
+
 def test_unexpected_zip_error_counts_as_a_bad_download(
     store: ModelStore, server: FakeServer, monkeypatch: pytest.MonkeyPatch, conversions: list
 ) -> None:

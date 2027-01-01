@@ -1,8 +1,10 @@
 """Download, verify, convert and locate model files; the app's only network access."""
 
 import argparse
+import errno
 import fcntl
 import hashlib
+import io
 import json
 import logging
 import os
@@ -32,7 +34,7 @@ from image_translator.model_catalog import (
     ModelFile,
 )
 
-MAX_DOWNLOAD_BYTES = 2 * 1024**3
+MAX_DOWNLOAD_BYTES = 512 * 1024**2
 TIMEOUT_SECONDS = 60
 CHUNK_BYTES = 1024 * 1024
 MEGABYTE = 1024 * 1024
@@ -312,8 +314,11 @@ def _fetch_archive(archive: ModelArchive, path: Path, on_progress: ProgressCallb
         _save(archive, output, on_progress)
     try:
         _extract_members(archive, path, path.with_name("source"))
-    except OSError:
-        raise
+    except OSError as error:
+        # A damaged offset makes zipfile seek to a negative position.
+        if error.errno != errno.EINVAL:
+            raise
+        raise _failed_verification(archive) from error
     # A damaged zip can raise many other types, which zipfile does not document.
     except Exception as error:
         raise _failed_verification(archive) from error
@@ -361,10 +366,20 @@ def _is_converted(directory: Path) -> bool:
         return False
 
 
+class _BoundedReader(io.BufferedReader):
+    """A file that refuses large reads, as zipfile loads a zip's whole directory in one."""
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        """Read like a normal file, but never more than CHUNK_BYTES."""
+        if size is None or not 0 <= size <= CHUNK_BYTES:
+            raise zipfile.BadZipFile("The zip needs too large a read")
+        return super().read(size)
+
+
 def _extract_members(archive: ModelArchive, path: Path, destination: Path) -> None:
     """Write only the expected members, under names chosen here, and verify each."""
     destination.mkdir()
-    with zipfile.ZipFile(path) as opened:
+    with _BoundedReader(path.open("rb", buffering=0)) as file, zipfile.ZipFile(file) as opened:
         for member in archive.members:
             # zipfile limits how much it unpacks at once only for these.
             if opened.getinfo(member.name).compress_type not in BOUNDED_COMPRESSION:
