@@ -43,6 +43,11 @@ Pinned versions, looked up on 2027-01-01:
 
 ---
 
+> **Changed by the author on 2027-01-01:** nothing is published until the license, README and
+> screenshots are ready. Tasks 1 to 3 and the first three steps of Task 4 are done locally, then
+> `main` is moved forward and Task 0 publishes it. There is no pull request 1; the `ci` workflow
+> first runs on that push. `main` is protected after it is green. Part C stays a pull request.
+
 ## Part A: publish
 
 ### Task 0: Create the repository

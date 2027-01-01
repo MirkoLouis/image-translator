@@ -2,20 +2,24 @@
 name = "image-translator"
 version = "0.1.0"
 description = "Local Japanese-to-English translator for screenshots and manga pages"
+readme = "README.md"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
 requires-python = ">=3.14"
+# ONNX Runtime is in the groups "gpu" and "cpu" below.
 dependencies = [
+    "certifi==2026.11.20",
     "ctranslate2==4.9.5",
     "llama-cpp-python==0.3.38",
     "numpy==2.5.5",
-    # One package for CPU and GPU: it has the CPU provider too, and plain onnxruntime
-    # would install the same module over it. The extras bring the CUDA libraries, about
-    # 2.5 GB, so that choosing GPU in the window needs no other environment.
-    "onnxruntime-gpu[cuda,cudnn]==1.32.0",
     "pillow==13.0.0",
     "pyside6-essentials==6.12.1",
     "rapidocr==3.10.1",
     "sentencepiece==0.2.3",
 ]
+
+[project.urls]
+Repository = "https://github.com/MirkoLouis/image-translator"
 
 [project.scripts]
 image-translator = "image_translator.app:main"
@@ -33,7 +37,18 @@ markers = [
     "gpu: needs a working NVIDIA GPU; runs only when -m names it",
 ]
 
+[tool.uv]
+default-groups = ["dev", "gpu"]
+# Both install the same Python module.
+conflicts = [[{ group = "cpu" }, { group = "gpu" }]]
+
 [dependency-groups]
+# Installed by default. It has the CPU provider too, and the extras bring the CUDA
+# libraries, about 2.5 GB, so that choosing GPU in the window needs no other environment.
+gpu = ["onnxruntime-gpu[cuda,cudnn]==1.32.0"]
+# For the packages and CI, which leave out NVIDIA's libraries.
+cpu = ["onnxruntime==1.32.0"]
+package = ["pyinstaller==6.22.3"]
 dev = [
     "psutil==7.2.2",
     "pytest==9.2.0",
