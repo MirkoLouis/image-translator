@@ -1,6 +1,6 @@
 # Public release design
 
-Date: 2027-01-01. Status: waiting for approval.
+Date: 2027-01-01. Status: approved by the author on 2027-01-01.
 
 ## Intent
 
@@ -85,7 +85,7 @@ look at the window.
 | Workflow | Runs on | Does |
 |---|---|---|
 | `ci.yml` | pull requests, `main` | ruff, unit tests on the `cpu` group |
-| `release.yml` | tags `v*`, or started by hand | Builds and checks the AppImage; on a tag also creates a **draft** release with the file and `SHA256SUMS` |
+| `release.yml` | tags `v*`, by hand, and pull requests that touch the packaging | Builds and checks the AppImage; on a tag also creates a **draft** release with the file and `SHA256SUMS` |
 
 A release stays a draft until the author has downloaded and tried the file. Workflows get read-only
 permissions; only the job that creates the release may write. Actions and `appimagetool` are pinned
