@@ -10,11 +10,32 @@ the network is used only to download the models.
 
 The pictures in these screenshots were drawn for this project.
 
-## Installation
+## Download
 
-There is no ready-made download yet. To run the app from its source code you need Linux on x86-64,
-[uv](https://docs.astral.sh/uv/) and a C/C++ compiler (`build-essential` on Ubuntu), because the LFM2
-translator is compiled during installation. uv downloads Python 3.14 if you do not have it.
+For Linux on x86-64 with glibc 2.35 or newer, such as Ubuntu 22.04. Get the `.AppImage` file and
+`SHA256SUMS` from the [releases page](https://github.com/MirkoLouis/image-translator/releases), then run
+this in the folder you saved them to:
+
+```
+sha256sum --check SHA256SUMS
+chmod +x Image-Translator-*.AppImage
+./Image-Translator-*.AppImage
+```
+
+The app downloads about 260 MB of models when they are first needed. The package uses only the CPU;
+for the GPU, install from source.
+
+- **No FUSE:** if the app does not start and the error mentions FUSE, add `--appimage-extract-and-run`
+  to the last command.
+- **NixOS:** start it with `appimage-run ./Image-Translator-*.AppImage`.
+- **Other problems:** add `--check` to the last command, see
+  [Checking an installation](#checking-an-installation).
+
+## Installation from source
+
+You need Linux on x86-64, [uv](https://docs.astral.sh/uv/) and a C/C++ compiler (`build-essential` on
+Ubuntu), because the LFM2 translator is compiled during installation. uv downloads Python 3.14 if you
+do not have it.
 
 ```
 git clone https://github.com/MirkoLouis/image-translator.git

@@ -20,4 +20,4 @@ The sessions ran locally and have no public link.
 |---|---|
 | 2026-12-28 | Design, readers, translators, benchmark, window, GPU choice and log |
 | 2026-12-29 | Default models, pasting, saving, README |
-| 2027-01-01 | License, documents, sample images and automatic checks |
+| 2027-01-01 | License, documents, sample images, automatic checks and the Linux package |
