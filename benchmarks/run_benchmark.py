@@ -344,9 +344,9 @@ def _failure_status(code: int, stderr_tail: str) -> str:
         return "failed: GPU not available"
     if code == 0:
         return "failed: no output"
-    # A killed or crashed process leaves no exception to quote.
+    # Only an uncaught exception, which ends Python with code 1, is sure to be the last line.
     last = stderr_tail.splitlines()[-1] if stderr_tail else ""
-    if code < 0 or not last:
+    if code != 1 or not last:
         return f"failed: exit code {code}"
     return f"failed: {last}"
 
