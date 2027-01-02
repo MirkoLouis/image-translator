@@ -31,8 +31,6 @@ def run_check(
     create_pipeline: Callable[[], Pipeline], write: Callable[[str], None] = _print_now
 ) -> int:
     """Run every step, report each on one line, and return 0 if all worked, otherwise 1."""
-    # Held in a variable because Qt drops an application that nothing refers to.
-    _application = QApplication.instance() or QApplication(sys.argv[:1])
     # Together the samples load both kinds of reader and both translators.
     screenshot = PipelineOptions(ImageType.SCREENSHOT, ReaderModel.V6, TranslatorModel.LFM2)
     manga = PipelineOptions(ImageType.MANGA, ReaderModel.MANGA_LARGE, TranslatorModel.OPUS)
@@ -90,6 +88,8 @@ def _translate_sample(create_pipeline: Callable[[], Pipeline], options: Pipeline
 
 def _open_window(create_pipeline: Callable[[], Pipeline]) -> str:
     """Create and show the main window."""
+    # Held in a variable because Qt drops an application that nothing refers to.
+    _application = QApplication.instance() or QApplication(sys.argv[:1])
     worker = TranslationWorker(create_pipeline)
     try:
         window = MainWindow(worker)

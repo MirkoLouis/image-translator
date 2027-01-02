@@ -316,7 +316,7 @@ def test_real_gpu_is_ready():
 
 @pytest.mark.gpu
 @pytest.mark.parametrize(("image_type", "name"), FIXTURE_CASES)
-def test_real_gpu_reads_like_the_cpu(qapp, image_type, name):
+def test_real_gpu_reads_like_the_cpu(image_type, name):
     """Every session runs on CUDA and finds the same text as on the CPU."""
     pipeline = create_default_pipeline(ModelStore(allow_download=False))
     pixels = load_image_file(FIXTURES / name)

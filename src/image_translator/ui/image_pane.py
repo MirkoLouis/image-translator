@@ -7,7 +7,16 @@ from functools import partial
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPen, QPixmap, QResizeEvent, QShowEvent, QWheelEvent
+from PySide6.QtGui import (
+    QColor,
+    QImage,
+    QPainter,
+    QPen,
+    QPixmap,
+    QResizeEvent,
+    QShowEvent,
+    QWheelEvent,
+)
 from PySide6.QtWidgets import (
     QGraphicsPixmapItem,
     QGraphicsRectItem,
@@ -17,7 +26,6 @@ from PySide6.QtWidgets import (
 )
 
 from image_translator.blocks import BlockStatus, Box, TextBlock
-from image_translator.overlay import to_canvas
 
 MIN_ZOOM = 0.1
 MAX_ZOOM = 20.0
@@ -85,7 +93,7 @@ class ImagePane(QGraphicsView):
             if image is None:
                 self.setSceneRect(QRectF())
                 return
-            self._picture = self.scene().addPixmap(QPixmap.fromImage(to_canvas(image)))
+            self._picture = self.scene().addPixmap(QPixmap.fromImage(_to_qimage(image)))
             self._picture.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
             self.setSceneRect(self._picture.boundingRect())
         partner = self._partner
@@ -233,6 +241,14 @@ def link_panes(first: ImagePane, second: ImagePane) -> None:
     for source, target in ((first, second), (second, first)):
         source.view_changed.connect(partial(target._follow, source))
         target._partner = source
+
+
+def _to_qimage(image: np.ndarray) -> QImage:
+    """Copy an RGB array into a QImage that shares no memory with it."""
+    pixels = np.ascontiguousarray(image)
+    height, width = pixels.shape[:2]
+    view = QImage(pixels.data, width, height, 3 * width, QImage.Format.Format_RGB888)
+    return view.convertToFormat(QImage.Format.Format_RGB32)
 
 
 def _pen(block: TextBlock, outline: bool) -> QPen:

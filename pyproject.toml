@@ -4,7 +4,7 @@ version = "1.0.0"
 description = "Local Japanese-to-English translator for screenshots and manga pages"
 readme = "README.md"
 license = "GPL-3.0-or-later"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "src/image_translator/fonts/OFL-*.txt"]
 requires-python = ">=3.14"
 # ONNX Runtime is in the groups "gpu" and "cpu" below.
 dependencies = [
