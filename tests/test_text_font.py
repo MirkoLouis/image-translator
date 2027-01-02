@@ -4,7 +4,7 @@ import hashlib
 from pathlib import Path
 
 import pytest
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 from image_translator import text_font as text_font_module
 from image_translator.text_font import font_file_for, text_font
@@ -48,6 +48,18 @@ def test_width_of_mixed_text_is_the_sum_of_its_parts():
     """Text that needs two fonts is as wide as its pieces."""
     font = text_font(20)
     assert font.width("Hi♪") == pytest.approx(font.width("Hi") + font.width("♪"))
+
+
+@pytest.mark.parametrize("size", [10, 17, 48])
+def test_width_is_what_pillow_measures_for_the_whole_line(size):
+    """Adding up characters is exact, which a font with kerning would break."""
+    line = "AVATAR To. Wa, fi ffl \u201cYes\u201d caf\u00e9\u2026"
+    font = ImageFont.truetype(
+        text_font_module.FONT_FOLDER / text_font_module.MAIN_FONT,
+        size,
+        layout_engine=ImageFont.Layout.BASIC,
+    )
+    assert text_font(size).width(line) == font.getlength(line)
 
 
 def test_invisible_characters_take_no_space():

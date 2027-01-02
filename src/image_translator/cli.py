@@ -2,13 +2,10 @@
 
 import argparse
 import logging
-import os
 import sys
 from collections.abc import Callable
 from contextlib import nullcontext
 from pathlib import Path
-
-from PySide6.QtGui import QGuiApplication
 
 from image_translator.blocks import ImageType
 from image_translator.export import ExportError, is_same_file, save_png
@@ -95,10 +92,6 @@ def _translate(
     create_pipeline: Callable[[], Pipeline],
 ) -> int:
     """Load, translate, draw and save; explain any failure without quoting the image."""
-    # There is no window, so no display is needed to draw text.
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    # Held in a variable because Qt drops an application that nothing refers to.
-    _application = QGuiApplication.instance() or QGuiApplication([])
     try:
         image = load_image_file(source)
         result = create_pipeline().run(image, options)

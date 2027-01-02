@@ -72,7 +72,7 @@ def _run(arguments, loads=None, error=None):
     )
 
 
-def test_cli_writes_png_at_original_size(qapp, tmp_path, source, capsys):
+def test_cli_writes_png_at_original_size(tmp_path, source, capsys):
     """The output is a PNG of the same size; only counts and time are printed."""
     output = tmp_path / "output.png"
     loads = []
@@ -88,9 +88,7 @@ def test_cli_writes_png_at_original_size(qapp, tmp_path, source, capsys):
     assert sorted(path.name for path in tmp_path.iterdir()) == ["input.png", "output.png"]
 
 
-def test_cli_passes_the_choices_on_and_logs_when_verbose(
-    qapp, tmp_path, source, capsys, monkeypatch
-):
+def test_cli_passes_the_choices_on_and_logs_when_verbose(tmp_path, source, capsys, monkeypatch):
     """Reader, translator and device reach the pipeline; the log goes to stderr."""
     monkeypatch.setattr(gpu, "prepare_gpu", lambda: None)
     loads = []
@@ -106,7 +104,7 @@ def test_cli_passes_the_choices_on_and_logs_when_verbose(
         assert secret not in captured.err and secret not in captured.out
 
 
-def test_cli_says_why_the_gpu_was_not_used(qapp, tmp_path, source, capsys, monkeypatch):
+def test_cli_says_why_the_gpu_was_not_used(tmp_path, source, capsys, monkeypatch):
     """The note is shown without --verbose, and the image is still translated."""
     monkeypatch.setattr(gpu, "prepare_gpu", lambda: "the NVIDIA driver was not found")
     arguments = ["--type", "screenshot", "--device", "gpu", source, tmp_path / "out.png"]
@@ -116,7 +114,7 @@ def test_cli_says_why_the_gpu_was_not_used(qapp, tmp_path, source, capsys, monke
     assert "1 translated" in captured.out
 
 
-def test_cli_uses_the_default_reader_of_the_type(qapp, tmp_path, source):
+def test_cli_uses_the_default_reader_of_the_type(tmp_path, source):
     """Manga without --reader takes the large detector."""
     loads = []
     assert _run(["--type", "manga", source, tmp_path / "out.png"], loads) == 0
@@ -164,7 +162,7 @@ def test_cli_wrong_usage_exits_2(arguments):
 
 
 @pytest.mark.parametrize("output", ["", ".", "/"])
-def test_cli_refuses_an_output_without_a_file_name_before_translating(qapp, source, capsys, output):
+def test_cli_refuses_an_output_without_a_file_name_before_translating(source, capsys, output):
     """It is wrong usage, and no model is loaded."""
     loads = []
     with pytest.raises(SystemExit) as stopped:
@@ -174,7 +172,7 @@ def test_cli_refuses_an_output_without_a_file_name_before_translating(qapp, sour
     assert "output" in capsys.readouterr().err
 
 
-def test_cli_writes_a_long_output_name(qapp, tmp_path, source):
+def test_cli_writes_a_long_output_name(tmp_path, source):
     """A name close to the file system's limit still saves."""
     output = tmp_path / f"{'あ' * 75}.png"
     assert _run(["--type", "screenshot", source, output]) == 0
@@ -188,7 +186,7 @@ def test_cli_writes_a_long_output_name(qapp, tmp_path, source):
         (RuntimeError(SECRET_SOURCE), "RuntimeError at "),
     ],
 )
-def test_cli_explains_failures_without_text(qapp, tmp_path, source, capsys, error, shown):
+def test_cli_explains_failures_without_text(tmp_path, source, capsys, error, shown):
     """It exits 1, writes no output and never quotes an unexpected message."""
     output = tmp_path / "out.png"
     assert _run(["--type", "screenshot", source, output], error=error) == 1
@@ -197,19 +195,19 @@ def test_cli_explains_failures_without_text(qapp, tmp_path, source, capsys, erro
     assert not output.exists()
 
 
-def test_cli_reports_an_unreadable_input(qapp, tmp_path, capsys):
+def test_cli_reports_an_unreadable_input(tmp_path, capsys):
     """A missing input is explained."""
     assert _run(["--type", "screenshot", tmp_path / "no.png", tmp_path / "out.png"]) == 1
     assert "does not exist" in capsys.readouterr().err
 
 
-def test_cli_reports_an_unwritable_output(qapp, tmp_path, source, capsys):
+def test_cli_reports_an_unwritable_output(tmp_path, source, capsys):
     """A missing output folder is explained and leaves nothing behind."""
     assert _run(["--type", "screenshot", source, tmp_path / "no" / "out.png"]) == 1
     assert "Could not write" in capsys.readouterr().err
 
 
-def test_failed_write_keeps_the_old_output(qapp, tmp_path, source, monkeypatch):
+def test_failed_write_keeps_the_old_output(tmp_path, source, monkeypatch):
     """The PNG is moved into place only when complete."""
     output = tmp_path / "out.png"
     output.write_bytes(b"old")

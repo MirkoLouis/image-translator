@@ -1,17 +1,17 @@
-"""Cover source text and draw its translation in place, with Qt painting."""
+"""Cover source text and draw its translation in place, without a GUI toolkit."""
 
 import time
+import unicodedata
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRect
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QGuiApplication, QImage, QPainter
+from PIL import Image, ImageDraw
 
 from image_translator.blocks import BlockStatus, Box, TextBlock
 from image_translator.log import get_logger
+from image_translator.text_font import Color, TextFont, text_font
 
-FONT_FAMILY = "Noto Sans"
 MAX_FONT_PX = 48
 MIN_FONT_PX = 10
 RING_PX = 3
@@ -19,8 +19,8 @@ MAX_GROWTH = 1.5
 # Pixels a grown box leaves between itself and another block.
 GAP_PX = 2
 ELLIPSIS = "…"
-
-Color = tuple[int, int, int]
+BLACK: Color = (0, 0, 0)
+WHITE: Color = (255, 255, 255)
 
 _logger = get_logger(__name__)
 
@@ -76,7 +76,8 @@ def fit_text(
 
     The box grows toward an obstacle only as far as GAP_PX short of it.
     """
-    _require_gui_application()
+    # Pillow does not join a letter and a separate accent, so they become one character here.
+    text = unicodedata.normalize("NFC", text)
     box = box.clamped(image_width, image_height)
     size = _largest_size(text, box, break_words=False)
     if size is not None:
@@ -93,7 +94,6 @@ def fit_text(
 
 def render_overlay(image: np.ndarray, blocks: list[TextBlock]) -> RenderedOverlay:
     """Draw each translated block's English over a copy of the image."""
-    _require_gui_application()
     start = time.perf_counter()
     height, width = image.shape[:2]
     # Numbered as in the list given, which is how the pipeline's log names them.
@@ -103,9 +103,8 @@ def render_overlay(image: np.ndarray, blocks: list[TextBlock]) -> RenderedOverla
         if _is_drawable(block, width, height)
     ]
     drawable = [block for _, block in numbered]
-    canvas = to_canvas(image)
-    painter = QPainter(canvas)
-    backgrounds = [_cover(painter, image, block.text_box) for block in drawable]
+    canvas = Image.fromarray(image)
+    backgrounds = [_cover(canvas, image, block.text_box) for block in drawable]
     drawn_boxes: list[Box | None] = [None] * len(blocks)
     # A second pass, so that no cover can erase an earlier translation.
     for (number, block), background in zip(numbered, backgrounds, strict=True):
@@ -113,9 +112,8 @@ def render_overlay(image: np.ndarray, blocks: list[TextBlock]) -> RenderedOverla
         fitted = fit_text(block.translation, block.layout_box, width, height, obstacles)
         drawn_boxes[number - 1] = fitted.box
         _log_fit(number, fitted, block.layout_box.clamped(width, height))
-        _draw_text(painter, fitted, _text_color(background))
-    painter.end()
-    rendered = _to_array(canvas)
+        _draw_text(canvas, fitted, _text_color(background))
+    rendered = np.array(canvas)
     _logger.info("Drew %d translations in %.2f s.", len(drawable), time.perf_counter() - start)
     return RenderedOverlay(rendered, tuple(drawn_boxes))
 
@@ -125,13 +123,6 @@ def _log_fit(number: int, fitted: FittedText, layout_box: Box) -> None:
     grown = ", box grown" if fitted.box != layout_box else ""
     elided = ", text elided" if fitted.elided else ""
     _logger.debug("Block %d: font %d px%s%s", number, fitted.font_px, grown, elided)
-
-
-def _require_gui_application() -> None:
-    """Raise if Qt cannot measure or draw text, which would otherwise crash the process."""
-    if isinstance(QGuiApplication.instance(), QGuiApplication):
-        return
-    raise RuntimeError("Drawing text needs a QGuiApplication; create one first.")
 
 
 def _is_drawable(block: TextBlock, image_width: int, image_height: int) -> bool:
@@ -150,63 +141,53 @@ def _other_boxes(blocks: list[TextBlock], number: int) -> list[Box]:
     return [block.text_box for block in others] + [block.layout_box for block in translated]
 
 
-def _font(size: int) -> QFont:
-    """Return the overlay font at a pixel size."""
-    font = QFont(FONT_FAMILY)
-    font.setPixelSize(size)
-    font.setStyleStrategy(QFont.StyleStrategy.NoSubpixelAntialias)
-    return font
-
-
-def _wrap_lines(
-    text: str, metrics: QFontMetricsF, width: int, break_words: bool
-) -> list[str] | None:
+def _wrap_lines(text: str, font: TextFont, width: int, break_words: bool) -> list[str] | None:
     """Wrap text greedily; None means a word is too wide and may not be broken."""
     lines: list[str] = []
     current = ""
     for word in text.split():
         candidate = f"{current} {word}" if current else word
-        if metrics.horizontalAdvance(candidate) <= width:
+        if font.width(candidate) <= width:
             current = candidate
             continue
         if current:
             lines.append(current)
-        if metrics.horizontalAdvance(word) <= width:
+        if font.width(word) <= width:
             current = word
             continue
         if not break_words:
             return None
-        *full_lines, current = _split_word(word, metrics, width)
+        *full_lines, current = _split_word(word, font, width)
         lines.extend(full_lines)
     if current:
         lines.append(current)
     return lines
 
 
-def _split_word(word: str, metrics: QFontMetricsF, width: int) -> list[str]:
+def _split_word(word: str, font: TextFont, width: int) -> list[str]:
     """Cut a word into pieces that fit the width, with at least one character each."""
     pieces = [word[0]]
     for character in word[1:]:
-        if metrics.horizontalAdvance(pieces[-1] + character) <= width:
+        if font.width(pieces[-1] + character) <= width:
             pieces[-1] += character
         else:
             pieces.append(character)
     return pieces
 
 
-def _text_height(line_count: int, metrics: QFontMetricsF) -> float:
+def _text_height(line_count: int, font: TextFont) -> int:
     """Return the height of a block of lines."""
-    return metrics.height() + (line_count - 1) * metrics.lineSpacing()
+    return line_count * font.line_height
 
 
 def _fits(text: str, box: Box, size: int, break_words: bool) -> bool:
     """Report whether text fits inside a box at a font size."""
-    metrics = QFontMetricsF(_font(size))
-    lines = _wrap_lines(text, metrics, box.width, break_words)
+    font = text_font(size)
+    lines = _wrap_lines(text, font, box.width, break_words)
     if not lines:
         return lines == []
-    widest = max(metrics.horizontalAdvance(line) for line in lines)
-    return widest <= box.width and _text_height(len(lines), metrics) <= box.height
+    widest = max(font.width(line) for line in lines)
+    return widest <= box.width and _text_height(len(lines), font) <= box.height
 
 
 def _largest_passing(low: int, high: int, passes: Callable[[int], bool]) -> int | None:
@@ -284,56 +265,39 @@ def _luminance(color: Color) -> float:
     return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
 
 
-def _text_color(background: Color) -> QColor:
+def _text_color(background: Color) -> Color:
     """Return black or white, whichever has the higher contrast ratio with the background."""
     lightness = _luminance(background) + 0.05
-    return QColor("white") if 1.05 / lightness > lightness / 0.05 else QColor("black")
+    return WHITE if 1.05 / lightness > lightness / 0.05 else BLACK
 
 
-def _qt_rect(box: Box) -> QRect:
-    """Convert a box to a Qt rectangle."""
-    return QRect(box.left, box.top, box.width, box.height)
-
-
-def _cover(painter: QPainter, image: np.ndarray, box: Box) -> Color:
+def _cover(canvas: Image.Image, image: np.ndarray, box: Box) -> Color:
     """Fill a text box with its surrounding color and return that color."""
     background = sample_background(image, box)
     height, width = image.shape[:2]
-    painter.fillRect(_qt_rect(box.clamped(width, height)), QColor(*background))
+    canvas.paste(background, _corners(box.clamped(width, height)))
     return background
 
 
-def _draw_text(painter: QPainter, fitted: FittedText, color: QColor) -> None:
+def _draw_text(canvas: Image.Image, fitted: FittedText, color: Color) -> None:
     """Draw fitted text as plain centered lines, clipped to its box."""
-    font = _font(fitted.font_px)
-    metrics = QFontMetricsF(font)
+    font = text_font(fitted.font_px)
     box = fitted.box
-    lines = _wrap_lines(fitted.text, metrics, box.width, break_words=True)
+    lines = _wrap_lines(fitted.text, font, box.width, break_words=True)
     # A box shorter than one line keeps the top of the text rather than its middle.
-    spare_height = max(box.height - _text_height(len(lines), metrics), 0)
-    baseline = box.top + spare_height / 2 + metrics.ascent()
-    painter.save()
-    painter.setClipRect(_qt_rect(box))
-    painter.setFont(font)
-    painter.setPen(color)
+    spare_height = max(box.height - _text_height(len(lines), font), 0)
+    # Whole pixels keep the letters sharp.
+    baseline = spare_height // 2 + font.ascent
+    # Pillow cannot clip, so the text is drawn on a copy of the box alone.
+    area = canvas.crop(_corners(box))
+    drawing = ImageDraw.Draw(area)
     for line in lines:
-        left = box.left + (box.width - metrics.horizontalAdvance(line)) / 2
-        painter.drawText(QPointF(left, baseline), line)
-        baseline += metrics.lineSpacing()
-    painter.restore()
+        left = round((box.width - font.width(line)) / 2)
+        font.draw(drawing, (left, baseline), line, color)
+        baseline += font.line_height
+    canvas.paste(area, _corners(box))
 
 
-def to_canvas(image: np.ndarray) -> QImage:
-    """Copy an RGB array into a paintable QImage that shares no memory with it."""
-    pixels = np.ascontiguousarray(image)
-    height, width = pixels.shape[:2]
-    view = QImage(pixels.data, width, height, 3 * width, QImage.Format.Format_RGB888)
-    return view.convertToFormat(QImage.Format.Format_RGB32)
-
-
-def _to_array(canvas: QImage) -> np.ndarray:
-    """Copy a QImage out to a new RGB array."""
-    rgb = canvas.convertToFormat(QImage.Format.Format_RGB888)
-    # Qt pads each row to a multiple of four bytes.
-    rows = np.frombuffer(rgb.constBits(), np.uint8).reshape(rgb.height(), rgb.bytesPerLine())
-    return rows[:, : 3 * rgb.width()].reshape(rgb.height(), rgb.width(), 3).copy()
+def _corners(box: Box) -> tuple[int, int, int, int]:
+    """Convert a box to the form Pillow takes."""
+    return box.left, box.top, box.right, box.bottom

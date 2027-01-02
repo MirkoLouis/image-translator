@@ -47,6 +47,7 @@ GPU. Say in your pull request which of them you ran.
 | `src/image_translator/readers/` | Finds and reads text, one reader per image type |
 | `src/image_translator/translators/` | LFM2 and OPUS-MT |
 | `src/image_translator/overlay.py` | Covers the original text and draws the English |
+| `src/image_translator/text_font.py`, `fonts/` | Measures and draws text with the bundled fonts |
 | `src/image_translator/model_catalog.py`, `model_store.py` | Model addresses and hashes; download and checks |
 | `src/image_translator/options.py` | The choices offered in the window |
 | `src/image_translator/ui/` | The window |

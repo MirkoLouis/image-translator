@@ -355,7 +355,7 @@ def test_reused_reading_is_logged(caplog):
     assert "Reused the previous reading: 1 blocks." in caplog.messages
 
 
-def test_log_never_contains_text(qapp, caplog):
+def test_log_never_contains_text(caplog):
     """Neither text appears, even when errors quote both."""
     error = RuntimeError(f"could not handle {SECRET_SOURCE} as {SECRET_ENGLISH}")
     translator = FakeTranslator({SECRET_SOURCE: SECRET_ENGLISH})
@@ -387,7 +387,7 @@ def test_cancellation_is_logged(caplog):
     ("image_type", "name"),
     [(ImageType.SCREENSHOT, "screenshot_two_lines.png"), (ImageType.MANGA, "manga_vertical.png")],
 )
-def test_fixture_runs_end_to_end_without_network(qapp, caplog, monkeypatch, image_type, name):
+def test_fixture_runs_end_to_end_without_network(caplog, monkeypatch, image_type, name):
     """With sockets blocked a fixture is translated and drawn, and no text is logged."""
 
     def refuse(*arguments, **options):

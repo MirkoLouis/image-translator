@@ -33,7 +33,8 @@ class TextFont:
 
     def width(self, text: str) -> float:
         """Return how far a line of text advances, in pixels."""
-        return sum(font.getlength(part) for font, part in self._parts(text))
+        # Without kerning a line is as wide as its characters, and looking those up is far faster.
+        return sum(_advance(character, self._size) for character in text)
 
     def draw(
         self,
@@ -68,6 +69,14 @@ def font_file_for(character: str) -> str:
         if _picture(file, character) != _picture(file, _MISSING_CHARACTER):
             return file
     return MAIN_FONT
+
+
+@cache
+def _advance(character: str, size: int) -> float:
+    """Return how far one character moves the next one, in pixels."""
+    if _is_invisible(character):
+        return 0.0
+    return _load(font_file_for(character), size).getlength(character)
 
 
 @cache
